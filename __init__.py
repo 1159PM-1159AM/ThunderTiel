@@ -2,102 +2,408 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # GhostView made the whole Blender window semi-transparent.
-# See View makes only the background of the 3D Viewport see-through:
-# the 3D View theme background is switched to a "key" colour, and the
-# Blender window is told (Windows LWA_COLORKEY) to render that colour as
-# fully transparent. Menus, panels, the timeline, the Properties editor,
-# and the objects drawn inside the viewport all stay opaque.
+# See View makes only the 3D Viewport look see-through, while Blender keeps
+# working normally (no click-through, UI stays opaque):
+#
+#   1. The Blender window is excluded from screen capture
+#      (SetWindowDisplayAffinity / WDA_EXCLUDEFROMCAPTURE, Windows 10 2004+).
+#   2. A background thread grabs (full resolution) the part of the screen
+#      behind each 3D Viewport. Because Blender is excluded, this is whatever
+#      is *behind* the Blender window.
+#   3. That image is drawn over the viewport with (100% - opacity) alpha.
+#
+# Nothing about the real window changes, so every click still goes to Blender.
 
-import bpy, sys
+bl_info = {
+    "name": "See View",
+    "author": "Spider1642, based on GhostView by JR3DFUL",
+    "version": (0, 4, 2),
+    "blender": (4, 2, 0),
+    "location": "Top Bar (right side)",
+    "description": "See-through 3D Viewport with opacity slider (Windows only)",
+    "category": "3D View",
+    "doc_url": "https://github.com/Spider1642/See-view",
+    # License: GPL-3.0-or-later (see LICENSE)
+}
 
-KEY_RGB = (1.0, 0.0, 1.0)  # display-space colour used as the transparency key
+import bpy, sys, gpu
+import numpy as np  # bundled with Blender
+from gpu_extras.batch import batch_for_shader
+
 SUPPORTED = sys.platform == "win32"
+CAPTURE_FPS = 60     # background capture thread rate
+REDRAW_FPS = 60      # how often the viewport is refreshed with a new frame
+
+# ================================================================ Win32
 
 if SUPPORTED:
     import ctypes
-    u32 = ctypes.windll.user32
-    GWL_EXSTYLE, WS_EX_LAYERED, LWA_COLORKEY = -20, 0x80000, 0x1
+    from . import dda
+    from ctypes import wintypes as wt
 
-    def _colorref(rgb):
-        r, g, b = (int(round(c * 255)) for c in rgb)
-        return r | (g << 8) | (b << 16)
+    u32, g32 = ctypes.windll.user32, ctypes.windll.gdi32
+    P = ctypes.c_void_p
+    for fn, res, args in [
+        (u32.GetActiveWindow, P, []),
+        (u32.GetDC, P, [P]),
+        (u32.ReleaseDC, ctypes.c_int, [P, P]),
+        (u32.ClientToScreen, wt.BOOL, [P, ctypes.POINTER(wt.POINT)]),
+        (u32.GetClientRect, wt.BOOL, [P, ctypes.POINTER(wt.RECT)]),
+        (u32.SetWindowDisplayAffinity, wt.BOOL, [P, wt.DWORD]),
+        (u32.IsWindow, wt.BOOL, [P]),
+        (u32.GetWindowLongW, wt.LONG, [P, ctypes.c_int]),
+        (u32.SetWindowLongW, wt.LONG, [P, ctypes.c_int, wt.LONG]),
+        (u32.SetLayeredWindowAttributes, wt.BOOL, [P, wt.DWORD, ctypes.c_ubyte, wt.DWORD]),
+        (g32.CreateCompatibleDC, P, [P]),
+        (g32.CreateCompatibleBitmap, P, [P, ctypes.c_int, ctypes.c_int]),
+        (g32.SelectObject, P, [P, P]),
+        (g32.DeleteObject, wt.BOOL, [P]),
+        (g32.DeleteDC, wt.BOOL, [P]),
+        (g32.BitBlt, wt.BOOL, [P] + [ctypes.c_int] * 4 + [P, ctypes.c_int, ctypes.c_int, wt.DWORD]),
+        (g32.GetDIBits, ctypes.c_int, [P, P, wt.UINT, wt.UINT, P, P, wt.UINT]),
+    ]:
+        fn.restype, fn.argtypes = res, args
 
-    def set_viewport_see_through(on):
-        h = u32.GetActiveWindow()
-        if not h:
+    WDA_NONE, WDA_EXCLUDEFROMCAPTURE = 0x0, 0x11
+    SRCCOPY = 0x00CC0020
+
+    class BITMAPINFOHEADER(ctypes.Structure):
+        _fields_ = [("biSize", wt.DWORD), ("biWidth", wt.LONG), ("biHeight", wt.LONG),
+                    ("biPlanes", wt.WORD), ("biBitCount", wt.WORD), ("biCompression", wt.DWORD),
+                    ("biSizeImage", wt.DWORD), ("biXPelsPerMeter", wt.LONG),
+                    ("biYPelsPerMeter", wt.LONG), ("biClrUsed", wt.DWORD), ("biClrImportant", wt.DWORD)]
+
+    def set_capture_excluded(hwnd, on):
+        if hwnd and u32.IsWindow(hwnd):
+            return bool(u32.SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE if on else WDA_NONE))
+        return False
+
+    GWL_EXSTYLE, WS_EX_LAYERED, LWA_ALPHA = -20, 0x80000, 0x2
+
+    def set_not_occluding(hwnd, on):
+        """Browsers (Chrome/Edge) stop drawing, and video goes black, when a window
+        covers them completely, e.g. a maximised Blender. They ignore windows that
+        are not fully opaque, so make Blender 254/255 opaque: invisible to the eye,
+        and clicks still land on Blender (only alpha 0 passes clicks through)."""
+        if not (hwnd and u32.IsWindow(hwnd)):
             return
-        s = u32.GetWindowLongW(h, GWL_EXSTYLE)
+        s = u32.GetWindowLongW(hwnd, GWL_EXSTYLE)
         if on:
-            u32.SetWindowLongW(h, GWL_EXSTYLE, s | WS_EX_LAYERED)
-            u32.SetLayeredWindowAttributes(h, _colorref(KEY_RGB), 255, LWA_COLORKEY)
-        elif s & WS_EX_LAYERED:
-            u32.SetLayeredWindowAttributes(h, 0, 255, 0x2)
-            u32.SetWindowLongW(h, GWL_EXSTYLE, s & ~WS_EX_LAYERED)
+            _state["had_layered"] = bool(s & WS_EX_LAYERED)
+            u32.SetWindowLongW(hwnd, GWL_EXSTYLE, s | WS_EX_LAYERED)
+            u32.SetLayeredWindowAttributes(hwnd, 0, 254, LWA_ALPHA)
+        else:
+            u32.SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA)
+            if not _state.get("had_layered"):
+                u32.SetWindowLongW(hwnd, GWL_EXSTYLE, s & ~WS_EX_LAYERED)
+
+    def window_client_info(hwnd):
+        pt, rc = wt.POINT(0, 0), wt.RECT()
+        u32.ClientToScreen(hwnd, ctypes.byref(pt))
+        u32.GetClientRect(hwnd, ctypes.byref(rc))
+        return pt.x, pt.y, rc.bottom - rc.top
+
+    class Grabber:
+        """Full-resolution BitBlt into a reused GDI bitmap. Used from the capture thread only."""
+        def __init__(self):
+            self.sdc = self.mdc = self.bmp = self.old = None
+            self.size = (0, 0)
+            self.bi = BITMAPINFOHEADER()
+
+        def _alloc(self, w, h):
+            self.free()
+            self.sdc = u32.GetDC(None)
+            self.mdc = g32.CreateCompatibleDC(self.sdc)
+            self.bmp = g32.CreateCompatibleBitmap(self.sdc, w, h)
+            self.size = (w, h)
+            self.bi = BITMAPINFOHEADER(ctypes.sizeof(BITMAPINFOHEADER), w, -h, 1, 32, 0, 0, 0, 0, 0, 0)
+
+        def grab(self, sx, sy, w, h, out):
+            """Screen rect -> out (uint8 array h x w x 4, BGRA, top-down)."""
+            if self.size != (w, h):
+                self._alloc(w, h)
+            old = g32.SelectObject(self.mdc, self.bmp)
+            g32.BitBlt(self.mdc, 0, 0, w, h, self.sdc, sx, sy, SRCCOPY)
+            g32.SelectObject(self.mdc, old)
+            g32.GetDIBits(self.mdc, self.bmp, 0, h, out.ctypes.data, ctypes.byref(self.bi), 0)
+
+        def free(self):
+            if self.bmp: g32.DeleteObject(self.bmp)
+            if self.mdc: g32.DeleteDC(self.mdc)
+            if self.sdc: u32.ReleaseDC(None, self.sdc)
+            self.sdc = self.mdc = self.bmp = None
+            self.size = (0, 0)
 else:
-    # macOS / Linux have no per-colour window transparency that Blender
-    # can reach from Python, so the effect is Windows only.
-    def set_viewport_see_through(on):
-        pass
+    def set_capture_excluded(hwnd, on):
+        return False
 
 
-# ---------------------------------------------------------------- theme
+# ================================================================ drawing
 
-def _gradients():
-    return bpy.context.preferences.themes[0].view_3d.space.gradients
+import threading
 
-def _is_key(col):
-    return all(abs(a - b) < 1e-4 for a, b in zip(col, KEY_RGB))
-
-def _addon_prefs():
-    a = bpy.context.preferences.addons.get(__package__)
-    return a.preferences if a else None
-
-def apply_key_background():
-    g, p = _gradients(), _addon_prefs()
-    if p is not None and not p.has_saved and not _is_key(g.high_gradient):
-        p.saved_type = g.background_type
-        p.saved_color = tuple(g.high_gradient)
-        p.has_saved = True
-    g.background_type = 'SINGLE_COLOR'
-    g.high_gradient = KEY_RGB
-
-def restore_background():
-    g, p = _gradients(), _addon_prefs()
-    if p is not None and p.has_saved:
-        g.background_type = p.saved_type
-        g.high_gradient = p.saved_color
-        p.has_saved = False
-    elif _is_key(g.high_gradient):
-        g.high_gradient = (0.188, 0.188, 0.188)  # Blender default
+_state = {"hwnd": None, "handler": None, "timer_on": False,
+          "rects": {},      # region ptr -> (sx, sy, w, h) screen rect, written by main thread
+          "frames": {},     # region ptr -> [float32 array, serial], written by capture thread
+          "uploaded": {},   # region ptr -> (serial, GPUTexture), main thread only
+          "thread": None, "stop": None, "lock": threading.Lock()}
 
 
-# ---------------------------------------------------------------- props
+def capture_loop(stop):
+    """Background thread: grab the screen behind each viewport, convert to float.
+    ctypes and numpy release the GIL, so Blender's UI is not blocked.
+
+    Uses DXGI Desktop Duplication (sees hardware-accelerated video such as
+    YouTube); falls back to GDI BitBlt if that is not available."""
+    dup, use_gdi = None, False
+    grabbers, bgra, serial, last_rects = {}, {}, 0, {}
+    try:
+        while not stop.wait(1.0 / CAPTURE_FPS):
+            with _state["lock"]:
+                rects = dict(_state["rects"])
+            if not rects:
+                continue
+            changed = rects != last_rects
+            last_rects = rects
+
+            if not use_gdi:
+                hmon = dda.monitor_of_window(_state["hwnd"])
+                try:
+                    if dup is None:
+                        dup = dda.DesktopDuplicator()
+                    if not dup.contains(hmon):
+                        dup.open(hmon)
+                        changed = True
+                    changed |= dup.update(0)
+                except ConnectionResetError:
+                    dup.close()          # reopened on the next pass
+                    dup = None
+                    continue
+                except Exception as e:
+                    print("See View: desktop duplication unavailable, using GDI:", e)
+                    if dup is not None:
+                        dup.close()
+                    dup, use_gdi = None, True
+                    changed = True
+                if not use_gdi and not changed:
+                    continue          # nothing new behind Blender: keep last frame
+
+            for key, (sx, sy, w, h) in rects.items():
+                a = bgra.get(key)
+                if a is None or a.shape[:2] != (h, w):
+                    a = bgra[key] = np.empty((h, w, 4), dtype=np.uint8)
+                if use_gdi:
+                    grabbers.setdefault(key, Grabber()).grab(sx, sy, w, h, a)
+                else:
+                    dup.read(sx, sy, w, h, a)
+                f = a.astype(np.float32)   # new array each frame: no tearing
+                serial += 1
+                with _state["lock"]:
+                    _state["frames"][key] = (f, serial)
+            for key in list(bgra):
+                if key not in rects:
+                    bgra.pop(key, None)
+                    if key in grabbers:
+                        grabbers.pop(key).free()
+    finally:
+        for g in grabbers.values():
+            g.free()
+        if dup is not None:
+            dup.close()
+
+
+_shader = None
+def get_shader():
+    """Draws a BGRA (0..255) texture as RGB with a uniform alpha."""
+    global _shader
+    if _shader is None:
+        iface = gpu.types.GPUStageInterfaceInfo("seeview_iface")
+        iface.smooth('VEC2', "uv")
+        info = gpu.types.GPUShaderCreateInfo()
+        info.push_constant('MAT4', "ModelViewProjectionMatrix")
+        info.push_constant('FLOAT', "alpha")
+        info.sampler(0, 'FLOAT_2D', "image")
+        info.vertex_in(0, 'VEC2', "pos")
+        info.vertex_in(1, 'VEC2', "texCoord")
+        info.vertex_out(iface)
+        info.fragment_out(0, 'VEC4', "FragColor")
+        info.vertex_source(
+            "void main() { uv = texCoord;"
+            " gl_Position = ModelViewProjectionMatrix * vec4(pos, 0.0, 1.0); }")
+        info.fragment_source(
+            "void main() { vec4 c = texture(image, uv) * (1.0 / 255.0);"
+            " FragColor = vec4(c.b, c.g, c.r, alpha); }")
+        _shader = gpu.shader.create_from_info(info)
+    return _shader
+
+
+def draw_backdrop():
+    p = bpy.context.window_manager.see_view_props
+    if not p.opacity_enabled or p.window_opacity >= 100:
+        return
+    r = bpy.context.region
+    key = r.as_pointer()
+    with _state["lock"]:
+        f = _state["frames"].get(key)
+    if f is None:
+        return
+    arr, serial = f
+    up = _state["uploaded"].get(key)
+    if up is None or up[0] != serial:
+        h, w = arr.shape[:2]
+        try:
+            buf = gpu.types.Buffer('FLOAT', arr.size, arr.reshape(-1))
+            tex = gpu.types.GPUTexture((w, h), format='RGBA32F', data=buf)
+        except Exception as e:
+            print("See View: texture upload failed:", e)
+            return
+        up = _state["uploaded"][key] = (serial, tex)
+    tex = up[1]
+    sh = get_shader()
+    W, H = r.width, r.height
+    # DIB rows are top-down, texture rows bottom-up: flip v.
+    batch = batch_for_shader(sh, 'TRIS', {
+        "pos": ((0, 0), (W, 0), (W, H), (0, H)),
+        "texCoord": ((0, 1), (1, 1), (1, 0), (0, 0))},
+        indices=((0, 1, 2), (0, 2, 3)))
+    gpu.state.blend_set('ALPHA')
+    sh.bind()
+    sh.uniform_float("ModelViewProjectionMatrix",
+                     gpu.matrix.get_projection_matrix() @ gpu.matrix.get_model_view_matrix())
+    sh.uniform_float("alpha", 1.0 - p.window_opacity / 100)
+    sh.uniform_sampler("image", tex)
+    batch.draw(sh)
+    gpu.state.blend_set('NONE')
+
+
+def redraw_tick():
+    """Main thread: publish viewport rects to the capture thread, redraw when a new frame is in."""
+    wm = bpy.context.window_manager
+    p = getattr(wm, "see_view_props", None)
+    hwnd = _state["hwnd"]
+    if p is None or not p.opacity_enabled or not hwnd:
+        _state["timer_on"] = False
+        return None
+    try:
+        cx, cy, ch = window_client_info(hwnd)
+        rects, areas = {}, {}
+        win = wm.windows[0]  # main window = the one excluded from capture
+        for area in win.screen.areas:
+            if area.type != 'VIEW_3D':
+                continue
+            for r in area.regions:
+                if r.type == 'WINDOW' and r.width > 1 and r.height > 1:
+                    key = r.as_pointer()
+                    rects[key] = (cx + r.x, cy + ch - (r.y + r.height), r.width, r.height)
+                    areas[key] = area
+        with _state["lock"]:
+            _state["rects"] = rects
+            for k in list(_state["frames"]):
+                if k not in rects:
+                    del _state["frames"][k]
+            fresh = {k: s for k, (_, s) in _state["frames"].items()}
+        for k in list(_state["uploaded"]):
+            if k not in rects:
+                del _state["uploaded"][k]
+        for k, area in areas.items():
+            up = _state["uploaded"].get(k)
+            if k in fresh and (up is None or up[0] != fresh[k]):
+                area.tag_redraw()
+    except Exception as e:
+        print("See View: stopped:", e)
+        _state["timer_on"] = False
+        return None
+    return 1.0 / REDRAW_FPS
+
+
+# ================================================================ on / off
 
 def set_enabled(on):
+    if not SUPPORTED:
+        return
     if on:
-        apply_key_background()
+        hwnd = _state["hwnd"] or u32.GetActiveWindow()
+        _state["hwnd"] = hwnd
+        if not set_capture_excluded(hwnd, True):
+            # Without the exclusion the capture would show Blender itself.
+            print("See View: SetWindowDisplayAffinity failed (needs Windows 10 2004 or newer)")
+            return
+        set_not_occluding(hwnd, True)
+        if _state["handler"] is None:
+            _state["handler"] = bpy.types.SpaceView3D.draw_handler_add(draw_backdrop, (), 'WINDOW', 'POST_PIXEL')
+        if _state["thread"] is None:
+            stop = threading.Event()
+            t = threading.Thread(target=capture_loop, args=(stop,), daemon=True, name="SeeViewCapture")
+            _state["stop"], _state["thread"] = stop, t
+            t.start()
+        if not bpy.app.timers.is_registered(redraw_tick):
+            bpy.app.timers.register(redraw_tick, first_interval=0.0)
     else:
-        restore_background()
-    set_viewport_see_through(on)
+        set_capture_excluded(_state["hwnd"], False)
+        if SUPPORTED:
+            set_not_occluding(_state["hwnd"], False)
+        if bpy.app.timers.is_registered(redraw_tick):
+            bpy.app.timers.unregister(redraw_tick)
+        if _state["thread"] is not None:
+            _state["stop"].set()
+            _state["thread"].join(timeout=1.0)
+            _state["thread"] = _state["stop"] = None
+        if _state["handler"] is not None:
+            bpy.types.SpaceView3D.draw_handler_remove(_state["handler"], 'WINDOW')
+            _state["handler"] = None
+        with _state["lock"]:
+            _state["frames"].clear()
+            _state["rects"] = {}
+        _state["uploaded"].clear()
     for w in bpy.context.window_manager.windows:
         for a in w.screen.areas:
             if a.type == 'VIEW_3D':
                 a.tag_redraw()
 
-def upd_enabled(s, c):
-    set_enabled(s.see_through)
+def upd_opacity(s, c):
+    for w in c.window_manager.windows:
+        for a in w.screen.areas:
+            if a.type == 'VIEW_3D':
+                a.tag_redraw()
 
-class SeeViewProps(bpy.types.PropertyGroup):
-    see_through: bpy.props.BoolProperty(
-        name="See-through Viewport",
-        description="Make the 3D Viewport background transparent (Windows only)",
-        default=False, update=upd_enabled)
-    locked: bpy.props.BoolProperty(name="Lock", default=False)
+def upd_enabled(s, c):
+    set_enabled(s.opacity_enabled)
+
+
+# ================================================================ UI (same as GhostView)
+
+class WinOpacityProps(bpy.types.PropertyGroup):
+    window_opacity: bpy.props.FloatProperty(name="Viewport Opacity", default=60, min=10, max=100, step=100, precision=0, subtype='PERCENTAGE', update=upd_opacity)
+    opacity_enabled: bpy.props.BoolProperty(name="See-through Viewport", default=False, update=upd_enabled)
+    opacity_locked: bpy.props.BoolProperty(name="Lock", default=False)
+
+class WINOPACITY_OT_toggle(bpy.types.Operator):
+    bl_idname = "winopacity.toggle"
+    bl_label = "Toggle See-through Viewport"
+    bl_description = "Toggle see-through 3D Viewport on/off"
+    def execute(self, context):
+        if not SUPPORTED:
+            self.report({'WARNING'}, "See View works on Windows only")
+            return {'CANCELLED'}
+        p = context.window_manager.see_view_props
+        p.opacity_enabled = not p.opacity_enabled
+        return {'FINISHED'}
+
+def draw(s, c):
+    if c.region.alignment == 'RIGHT':
+        p = c.window_manager.see_view_props
+        r = s.layout.row(align=True)
+        r.separator(factor=1)
+        r.prop(p, "opacity_enabled", text="", icon='GHOST_ENABLED' if p.opacity_enabled else 'GHOST_DISABLED', emboss=False)
+        sub = r.row(align=True)
+        sub.ui_units_x = 4.5
+        sub.enabled = not p.opacity_locked and p.opacity_enabled
+        sub.prop(p, "window_opacity", text="", slider=True)
+        r.prop(p, "opacity_locked", text="", icon='LOCKED' if p.opacity_locked else 'UNLOCKED', emboss=False)
 
 class SeeViewPreferences(bpy.types.AddonPreferences):
+    # Kept only to undo the magenta theme background left by See View 0.1.
     bl_idname = __package__
-    # Original theme values, saved with user preferences so they can be
-    # restored even if Blender quit while the effect was on.
     has_saved: bpy.props.BoolProperty(default=False)
     saved_type: bpy.props.StringProperty(default='SINGLE_COLOR')
     saved_color: bpy.props.FloatVectorProperty(size=3, subtype='COLOR_GAMMA', default=(0.188, 0.188, 0.188))
@@ -105,63 +411,42 @@ class SeeViewPreferences(bpy.types.AddonPreferences):
     def draw(self, context):
         col = self.layout.column()
         if not SUPPORTED:
-            col.label(text="See-through viewport works on Windows only.", icon='ERROR')
-        col.label(text="Clicks on the transparent background pass through to the window behind.", icon='INFO')
-        col.label(text="Use Solid or Wireframe shading with the Theme background.", icon='INFO')
+            col.label(text="See View works on Windows only.", icon='ERROR')
+        col.label(text="Blender is hidden from screenshots/screen sharing while See View is on.", icon='INFO')
 
-class SEEVIEW_OT_toggle(bpy.types.Operator):
-    bl_idname = "seeview.toggle"
-    bl_label = "Toggle See-through Viewport"
-    bl_description = "Toggle the transparent 3D Viewport background on/off"
-    def execute(self, context):
-        p = context.window_manager.see_view_props
-        if p.locked:
-            self.report({'INFO'}, "See View is locked")
-            return {'CANCELLED'}
-        if not SUPPORTED:
-            self.report({'WARNING'}, "See-through viewport works on Windows only")
-        p.see_through = not p.see_through
-        return {'FINISHED'}
-
-
-# ---------------------------------------------------------------- UI
-
-def draw_header(s, c):
-    p = c.window_manager.see_view_props
-    r = s.layout.row(align=True)
-    r.separator(factor=1)
-    sub = r.row(align=True)
-    sub.enabled = not p.locked
-    sub.prop(p, "see_through", text="", icon='GHOST_ENABLED' if p.see_through else 'GHOST_DISABLED', emboss=False)
-    r.prop(p, "locked", text="", icon='LOCKED' if p.locked else 'UNLOCKED', emboss=False)
-    if p.see_through:
-        sh = c.space_data.shading
-        if sh.type not in {'SOLID', 'WIREFRAME'} or sh.background_type != 'THEME':
-            r.label(text="", icon='ERROR')
-
+def undo_old_magenta_theme():
+    try:
+        g = bpy.context.preferences.themes[0].view_3d.space.gradients
+        if all(abs(a - b) < 1e-4 for a, b in zip(g.high_gradient, (1.0, 0.0, 1.0))):
+            a = bpy.context.preferences.addons.get(__package__)
+            p = a.preferences if a else None
+            if p is not None and p.has_saved:
+                g.background_type = p.saved_type
+                g.high_gradient = p.saved_color
+                p.has_saved = False
+            else:
+                g.high_gradient = (0.188, 0.188, 0.188)
+    except Exception as e:
+        print("See View: could not reset theme:", e)
 
 addon_keymaps = []
-classes = [SeeViewProps, SeeViewPreferences, SEEVIEW_OT_toggle]
+classes = [WinOpacityProps, WINOPACITY_OT_toggle, SeeViewPreferences]
 
 def register():
     for cls in classes:
         bpy.utils.register_class(cls)
-    bpy.types.WindowManager.see_view_props = bpy.props.PointerProperty(type=SeeViewProps)
-    bpy.types.VIEW3D_HT_header.append(draw_header)
-    # If Blender was closed while the effect was on, undo the theme change.
-    if _is_key(_gradients().high_gradient):
-        restore_background()
+    bpy.types.WindowManager.see_view_props = bpy.props.PointerProperty(type=WinOpacityProps)
+    bpy.types.TOPBAR_HT_upper_bar.append(draw)
+    undo_old_magenta_theme()
     kc = bpy.context.window_manager.keyconfigs.addon
     if kc:
-        km = kc.keymaps.new(name="3D View", space_type='VIEW_3D')
-        kmi = km.keymap_items.new("seeview.toggle", type='H', value='PRESS', ctrl=True, alt=True, shift=True)
+        km = kc.keymaps.new(name="Window", space_type='EMPTY')
+        kmi = km.keymap_items.new("winopacity.toggle", type='H', value='PRESS', ctrl=True, alt=True, shift=True)
         addon_keymaps.append((km, kmi))
 
 def unregister():
-    if _is_key(_gradients().high_gradient):
-        restore_background()
-    set_viewport_see_through(False)
-    bpy.types.VIEW3D_HT_header.remove(draw_header)
+    set_enabled(False)
+    bpy.types.TOPBAR_HT_upper_bar.remove(draw)
     del bpy.types.WindowManager.see_view_props
     for cls in reversed(classes):
         bpy.utils.unregister_class(cls)
