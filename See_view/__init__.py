@@ -196,13 +196,15 @@ def capture_loop(stop):
 
 _shader = None
 def get_shader():
-    """Draws a BGRA (0..255) texture as RGB with a uniform alpha."""
+    """Full-viewport quad at (almost) the far plane, BGRA (0..255) texture drawn
+    as RGB with a uniform alpha. With a LESS depth test it only lands where
+    nothing was drawn, i.e. on the background, so models stay opaque."""
     global _shader
     if _shader is None:
         iface = gpu.types.GPUStageInterfaceInfo("seeview_iface")
         iface.smooth('VEC2', "uv")
         info = gpu.types.GPUShaderCreateInfo()
-        info.push_constant('MAT4', "ModelViewProjectionMatrix")
+        info.push_constant('FLOAT', "depth")
         info.push_constant('FLOAT', "alpha")
         info.sampler(0, 'FLOAT_2D', "image")
         info.vertex_in(0, 'VEC2', "pos")
@@ -211,7 +213,7 @@ def get_shader():
         info.fragment_out(0, 'VEC4', "FragColor")
         info.vertex_source(
             "void main() { uv = texCoord;"
-            " gl_Position = ModelViewProjectionMatrix * vec4(pos, 0.0, 1.0); }")
+            " gl_Position = vec4(pos, depth, 1.0); }")
         info.fragment_source(
             "void main() { vec4 c = texture(image, uv) * (1.0 / 255.0);"
             " FragColor = vec4(c.b, c.g, c.r, alpha); }")
@@ -242,19 +244,21 @@ def draw_backdrop():
         up = _state["uploaded"][key] = (serial, tex)
     tex = up[1]
     sh = get_shader()
-    W, H = r.width, r.height
+    # Quad in clip space covering the whole region.
     # DIB rows are top-down, texture rows bottom-up: flip v.
     batch = batch_for_shader(sh, 'TRIS', {
-        "pos": ((0, 0), (W, 0), (W, H), (0, H)),
+        "pos": ((-1, -1), (1, -1), (1, 1), (-1, 1)),
         "texCoord": ((0, 1), (1, 1), (1, 0), (0, 0))},
         indices=((0, 1, 2), (0, 2, 3)))
     gpu.state.blend_set('ALPHA')
+    gpu.state.depth_mask_set(False)
+    gpu.state.depth_test_set('LESS' if p.keep_models else 'NONE')
     sh.bind()
-    sh.uniform_float("ModelViewProjectionMatrix",
-                     gpu.matrix.get_projection_matrix() @ gpu.matrix.get_model_view_matrix())
+    sh.uniform_float("depth", 0.999999)   # just in front of the cleared far plane
     sh.uniform_float("alpha", 1.0 - p.window_opacity / 100)
     sh.uniform_sampler("image", tex)
     batch.draw(sh)
+    gpu.state.depth_test_set('NONE')
     gpu.state.blend_set('NONE')
 
 
@@ -312,7 +316,7 @@ def set_enabled(on):
             return
         set_not_occluding(hwnd, True)
         if _state["handler"] is None:
-            _state["handler"] = bpy.types.SpaceView3D.draw_handler_add(draw_backdrop, (), 'WINDOW', 'POST_PIXEL')
+            _state["handler"] = bpy.types.SpaceView3D.draw_handler_add(draw_backdrop, (), 'WINDOW', 'POST_VIEW')
         if _state["thread"] is None:
             stop = threading.Event()
             t = threading.Thread(target=capture_loop, args=(stop,), daemon=True, name="SeeViewCapture")
@@ -358,6 +362,10 @@ class WinOpacityProps(bpy.types.PropertyGroup):
     window_opacity: bpy.props.FloatProperty(name="Viewport Opacity", default=60, min=10, max=100, step=100, precision=0, subtype='PERCENTAGE', update=upd_opacity)
     opacity_enabled: bpy.props.BoolProperty(name="See-through Viewport", default=False, update=upd_enabled)
     opacity_locked: bpy.props.BoolProperty(name="Lock", default=False)
+    keep_models: bpy.props.BoolProperty(
+        name="Keep Models Opaque",
+        description="Only the empty background is see-through; models stay fully visible",
+        default=True, update=upd_opacity)
 
 class WINOPACITY_OT_toggle(bpy.types.Operator):
     bl_idname = "winopacity.toggle"
@@ -381,6 +389,9 @@ def draw(s, c):
         sub.ui_units_x = 4.5
         sub.enabled = not p.opacity_locked and p.opacity_enabled
         sub.prop(p, "window_opacity", text="", slider=True)
+        m = r.row(align=True)
+        m.enabled = p.opacity_enabled
+        m.prop(p, "keep_models", text="", icon='MESH_CUBE' if p.keep_models else 'CUBE', emboss=False)
         r.prop(p, "opacity_locked", text="", icon='LOCKED' if p.opacity_locked else 'UNLOCKED', emboss=False)
 
 class SeeViewPreferences(bpy.types.AddonPreferences):
