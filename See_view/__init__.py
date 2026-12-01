@@ -215,8 +215,13 @@ def get_shader():
             "void main() { uv = texCoord;"
             " gl_Position = vec4(pos, depth, 1.0); }")
         info.fragment_source(
+            # The viewport framebuffer is linear and gets sRGB-encoded on display,
+            # while screen pixels are already sRGB: decode them, or the image
+            # is encoded twice and looks washed out.
+            "vec3 srgb_to_linear(vec3 c) {"
+            " return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c)); }"
             "void main() { vec4 c = texture(image, uv) * (1.0 / 255.0);"
-            " FragColor = vec4(c.b, c.g, c.r, alpha); }")
+            " FragColor = vec4(srgb_to_linear(c.bgr), alpha); }")
         _shader = gpu.shader.create_from_info(info)
     return _shader
 
