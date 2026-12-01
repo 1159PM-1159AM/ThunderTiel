@@ -68,6 +68,31 @@ class D3D11_MAPPED_SUBRESOURCE(ctypes.Structure):
     _fields_ = [("pData", P), ("RowPitch", ctypes.c_uint), ("DepthPitch", ctypes.c_uint)]
 
 
+_u32 = ctypes.WinDLL("user32")
+_u32.MonitorFromWindow.restype, _u32.MonitorFromWindow.argtypes = P, [P, wt.DWORD]
+
+
+class MONITORINFO(ctypes.Structure):
+    _fields_ = [("cbSize", wt.DWORD), ("rcMonitor", wt.RECT), ("rcWork", wt.RECT), ("dwFlags", wt.DWORD)]
+
+
+_u32.GetMonitorInfoW.restype, _u32.GetMonitorInfoW.argtypes = wt.BOOL, [P, ctypes.POINTER(MONITORINFO)]
+
+
+def monitor_of_window(hwnd):
+    return _u32.MonitorFromWindow(hwnd, 2) or 0   # MONITOR_DEFAULTTONEAREST
+
+
+def monitor_rect(hmon):
+    """Monitor rect in Blender's (window) coordinate space."""
+    mi = MONITORINFO()
+    mi.cbSize = ctypes.sizeof(MONITORINFO)
+    if not _u32.GetMonitorInfoW(hmon, ctypes.byref(mi)):
+        raise OSError("GetMonitorInfoW failed")
+    r = mi.rcMonitor
+    return (r.left, r.top, r.right, r.bottom)
+
+
 def _method(obj, index, *argtypes):
     """Bound COM method `index` of interface pointer `obj` (returns HRESULT)."""
     vtbl = ctypes.cast(obj, ctypes.POINTER(ctypes.POINTER(P)))[0]
@@ -101,22 +126,24 @@ class DesktopDuplicator:
     def __init__(self):
         self.dev = self.ctx = self.dup = self.cache = None
         self.staging, self.staging_size = None, (0, 0)
-        self.rect = (0, 0, 0, 0)   # left, top, right, bottom of the duplicated monitor
+        self.rect = (0, 0, 0, 0)   # monitor in DXGI (physical) desktop coordinates
+        self.mrect = (0, 0, 0, 0)  # same monitor in Blender's window coordinates
+        self.hmon = 0
         self.has_frame = False
 
     # ------------------------------------------------------------ setup
 
-    def contains(self, x, y):
-        l, t, r, b = self.rect
-        return self.dup is not None and l <= x < r and t <= y < b
+    def contains(self, hmon):
+        return self.dup is not None and self.hmon == hmon
 
-    def open(self, x, y):
-        """Duplicate the monitor that contains screen point (x, y)."""
+    def open(self, hmon):
+        """Duplicate monitor `hmon` (an HMONITOR)."""
         self.close()
         dxgi, d3d11 = ctypes.windll.dxgi, ctypes.windll.d3d11
         factory = P()
         _check(dxgi.CreateDXGIFactory1(ctypes.byref(IID_IDXGIFactory1), ctypes.byref(factory)), "CreateDXGIFactory1")
         adapter = output = None
+        seen = []
         try:
             ai = 0
             while output is None:
@@ -135,7 +162,8 @@ class DesktopDuplicator:
                     d = DXGI_OUTPUT_DESC()
                     _method(o, OUTPUT_GETDESC, ctypes.POINTER(DXGI_OUTPUT_DESC))(ctypes.byref(d))
                     rc = d.DesktopCoordinates
-                    if d.AttachedToDesktop and rc.left <= x < rc.right and rc.top <= y < rc.bottom:
+                    seen.append((d.DeviceName, (rc.left, rc.top, rc.right, rc.bottom), d.Monitor))
+                    if d.AttachedToDesktop and (d.Monitor or 0) == hmon:
                         adapter, output = a, o
                         self.rect = (rc.left, rc.top, rc.right, rc.bottom)
                         break
@@ -145,7 +173,7 @@ class DesktopDuplicator:
                     _release(a)
                 ai += 1
             if output is None:
-                raise OSError("no monitor found for the Blender window")
+                raise OSError(f"no DXGI output for monitor {hmon}; outputs: {seen}")
 
             dev, ctx = P(), P()
             _check(d3d11.D3D11CreateDevice(adapter, D3D_DRIVER_TYPE_UNKNOWN, None, 0, None, 0,
@@ -175,6 +203,8 @@ class DesktopDuplicator:
         if dd.Rotation not in (0, 1):
             raise OSError("rotated monitors are not supported")
         self.cache = self._texture(dd.Width, dd.Height, D3D11_USAGE_DEFAULT, 0)
+        self.mrect = monitor_rect(hmon)
+        self.hmon = hmon
         self.has_frame = False
 
     def _texture(self, w, h, usage, cpu):
@@ -219,11 +249,20 @@ class DesktopDuplicator:
         return True
 
     def read(self, sx, sy, w, h, out):
-        """Copy screen rect (sx, sy, w, h) into `out` (uint8 h x w x 4, BGRA, top-down)."""
+        """Copy screen rect (sx, sy, w, h), in Blender's window coordinates, into
+        `out` (uint8 h x w x 4, BGRA, top-down)."""
+        if not self.has_frame:
+            out[:] = 0
+            return
+        ml, mt, mr, mb = self.mrect
         l, t, r, b = self.rect
-        x0, y0 = max(sx, l), max(sy, t)
-        x1, y1 = min(sx + w, r), min(sy + h, b)
-        if x1 <= x0 or y1 <= y0 or not self.has_frame:
+        kx = (r - l) / max(1, mr - ml)     # != 1 only if Blender's coordinates are DPI-scaled
+        ky = (b - t) / max(1, mb - mt)
+        # requested rect in DXGI coordinates, clipped to this monitor
+        px0, py0 = int(round(l + (sx - ml) * kx)), int(round(t + (sy - mt) * ky))
+        px1, py1 = int(round(l + (sx + w - ml) * kx)), int(round(t + (sy + h - mt) * ky))
+        x0, y0, x1, y1 = max(px0, l), max(py0, t), min(px1, r), min(py1, b)
+        if x1 <= x0 or y1 <= y0:
             out[:] = 0
             return
         cw, ch = x1 - x0, y1 - y0
@@ -242,8 +281,14 @@ class DesktopDuplicator:
         try:
             src = np.ctypeslib.as_array((ctypes.c_ubyte * (m.RowPitch * ch)).from_address(m.pData))
             src = src.reshape(ch, m.RowPitch)[:, :cw * 4].reshape(ch, cw, 4)
-            if (cw, ch) != (w, h):
-                out[:] = 0
-            out[y0 - sy:y0 - sy + ch, x0 - sx:x0 - sx + cw] = src
+            if (x0, y0, x1, y1) == (px0, py0, px1, py1) and (cw, ch) == (w, h):
+                out[:] = src
+                return
+            # Map each output pixel back to the captured block (handles clipping and DPI scale).
+            ys = np.floor(py0 + (np.arange(h) + 0.5) * (py1 - py0) / h).astype(np.int64) - y0
+            xs = np.floor(px0 + (np.arange(w) + 0.5) * (px1 - px0) / w).astype(np.int64) - x0
+            vy, vx = (ys >= 0) & (ys < ch), (xs >= 0) & (xs < cw)
+            out[:] = 0
+            out[np.ix_(vy, vx)] = src[np.ix_(ys[vy], xs[vx])]
         finally:
             _method(self.ctx, CTX_UNMAP, P, ctypes.c_uint)(self.staging, 0)

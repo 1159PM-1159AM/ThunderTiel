@@ -17,7 +17,7 @@
 bl_info = {
     "name": "See View",
     "author": "Spider1642, based on GhostView by JR3DFUL",
-    "version": (0, 4, 0),
+    "version": (0, 4, 1),
     "blender": (4, 2, 0),
     "location": "Top Bar (right side)",
     "description": "See-through 3D Viewport with opacity slider (Windows only)",
@@ -118,7 +118,7 @@ else:
 
 # ================================================================ drawing
 
-import threading, time
+import threading
 
 _state = {"hwnd": None, "handler": None, "timer_on": False,
           "rects": {},      # region ptr -> (sx, sy, w, h) screen rect, written by main thread
@@ -133,7 +133,7 @@ def capture_loop(stop):
 
     Uses DXGI Desktop Duplication (sees hardware-accelerated video such as
     YouTube); falls back to GDI BitBlt if that is not available."""
-    dup, use_gdi, retry_at = None, False, 0.0
+    dup, use_gdi = None, False
     grabbers, bgra, serial, last_rects = {}, {}, 0, {}
     try:
         while not stop.wait(1.0 / CAPTURE_FPS):
@@ -145,15 +145,12 @@ def capture_loop(stop):
             last_rects = rects
 
             if not use_gdi:
-                sx, sy, w, h = next(iter(rects.values()))
-                cx, cy = sx + w // 2, sy + h // 2
+                hmon = dda.monitor_of_window(_state["hwnd"])
                 try:
                     if dup is None:
-                        if time.monotonic() < retry_at:
-                            continue
                         dup = dda.DesktopDuplicator()
-                    if not dup.contains(cx, cy):
-                        dup.open(cx, cy)
+                    if not dup.contains(hmon):
+                        dup.open(hmon)
                         changed = True
                     changed |= dup.update(0)
                 except ConnectionResetError:
