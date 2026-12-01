@@ -17,7 +17,7 @@
 bl_info = {
     "name": "See View",
     "author": "Spider1642, based on GhostView by JR3DFUL",
-    "version": (0, 3, 0),
+    "version": (0, 4, 0),
     "blender": (4, 2, 0),
     "location": "Top Bar (right side)",
     "description": "See-through 3D Viewport with opacity slider (Windows only)",
@@ -38,6 +38,7 @@ REDRAW_FPS = 60      # how often the viewport is refreshed with a new frame
 
 if SUPPORTED:
     import ctypes
+    from . import dda
     from ctypes import wintypes as wt
 
     u32, g32 = ctypes.windll.user32, ctypes.windll.gdi32
@@ -117,7 +118,7 @@ else:
 
 # ================================================================ drawing
 
-import threading
+import threading, time
 
 _state = {"hwnd": None, "handler": None, "timer_on": False,
           "rects": {},      # region ptr -> (sx, sy, w, h) screen rect, written by main thread
@@ -128,29 +129,68 @@ _state = {"hwnd": None, "handler": None, "timer_on": False,
 
 def capture_loop(stop):
     """Background thread: grab the screen behind each viewport, convert to float.
-    ctypes and numpy release the GIL, so Blender's UI is not blocked."""
-    grabbers, bgra, serial = {}, {}, 0
+    ctypes and numpy release the GIL, so Blender's UI is not blocked.
+
+    Uses DXGI Desktop Duplication (sees hardware-accelerated video such as
+    YouTube); falls back to GDI BitBlt if that is not available."""
+    dup, use_gdi, retry_at = None, False, 0.0
+    grabbers, bgra, serial, last_rects = {}, {}, 0, {}
     try:
         while not stop.wait(1.0 / CAPTURE_FPS):
             with _state["lock"]:
                 rects = dict(_state["rects"])
+            if not rects:
+                continue
+            changed = rects != last_rects
+            last_rects = rects
+
+            if not use_gdi:
+                sx, sy, w, h = next(iter(rects.values()))
+                cx, cy = sx + w // 2, sy + h // 2
+                try:
+                    if dup is None:
+                        if time.monotonic() < retry_at:
+                            continue
+                        dup = dda.DesktopDuplicator()
+                    if not dup.contains(cx, cy):
+                        dup.open(cx, cy)
+                        changed = True
+                    changed |= dup.update(0)
+                except ConnectionResetError:
+                    dup.close()          # reopened on the next pass
+                    dup = None
+                    continue
+                except Exception as e:
+                    print("See View: desktop duplication unavailable, using GDI:", e)
+                    if dup is not None:
+                        dup.close()
+                    dup, use_gdi = None, True
+                    changed = True
+                if not use_gdi and not changed:
+                    continue          # nothing new behind Blender: keep last frame
+
             for key, (sx, sy, w, h) in rects.items():
-                g = grabbers.setdefault(key, Grabber())
                 a = bgra.get(key)
                 if a is None or a.shape[:2] != (h, w):
                     a = bgra[key] = np.empty((h, w, 4), dtype=np.uint8)
-                g.grab(sx, sy, w, h, a)
+                if use_gdi:
+                    grabbers.setdefault(key, Grabber()).grab(sx, sy, w, h, a)
+                else:
+                    dup.read(sx, sy, w, h, a)
                 f = a.astype(np.float32)   # new array each frame: no tearing
                 serial += 1
                 with _state["lock"]:
                     _state["frames"][key] = (f, serial)
-            for key in list(grabbers):
+            for key in list(bgra):
                 if key not in rects:
-                    grabbers.pop(key).free()
                     bgra.pop(key, None)
+                    if key in grabbers:
+                        grabbers.pop(key).free()
     finally:
         for g in grabbers.values():
             g.free()
+        if dup is not None:
+            dup.close()
 
 
 _shader = None
