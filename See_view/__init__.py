@@ -1,29 +1,11 @@
-# See View: a fork of GhostView by JR3DFUL (https://github.com/JR3DFUL/ghostview)
-# SPDX-License-Identifier: GPL-3.0-or-later
-#
-# GhostView made the whole Blender window semi-transparent.
-# See View makes only the 3D Viewport look see-through, while Blender keeps
-# working normally (no click-through, UI stays opaque):
-#
-#   1. The Blender window is excluded from screen capture
-#      (SetWindowDisplayAffinity / WDA_EXCLUDEFROMCAPTURE, Windows 10 2004+).
-#   2. A background thread grabs (full resolution) the part of the screen
-#      behind each 3D Viewport. Because Blender is excluded, this is whatever
-#      is *behind* the Blender window.
-#   3. That image is drawn over the viewport with (100% - opacity) alpha.
-#
-# Nothing about the real window changes, so every click still goes to Blender.
-
 bl_info = {
     "name": "See View",
-    "author": "Spider1642, based on GhostView by JR3DFUL",
-    "version": (0, 4, 2),
-    "blender": (4, 2, 0),
+    "author": "Spider1642",
+    "version": (1, 0, 0),
+    "blender": (5, 2, 0),
     "location": "Top Bar (right side)",
     "description": "See-through 3D Viewport with opacity slider (Windows only)",
-    "category": "3D View",
-    "doc_url": "https://github.com/Spider1642/See-view",
-    # License: GPL-3.0-or-later (see LICENSE)
+    "category": "3D View"
 }
 
 import bpy, sys, gpu
