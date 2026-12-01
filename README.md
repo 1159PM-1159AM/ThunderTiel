@@ -4,6 +4,10 @@ See View is a Blender extension that makes **only the 3D Viewport** see-through,
 
 It is a fork of [GhostView](https://github.com/JR3DFUL/ghostview) by JR3DFUL, which made the *whole* Blender window semi-transparent.
 
+## Install
+
+Copy this folder (named `see_view`) into `%APPDATA%\Blender Foundation\Blender\<version>\scripts\addons\`, then enable **See View** in Preferences → Add-ons.
+
 ## Usage
 
 * **Top bar, top right** (same place as GhostView): ghost button to turn it on/off, opacity slider (10 to 100%), lock button.

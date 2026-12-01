@@ -13,6 +13,18 @@
 #
 # Nothing about the real window changes, so every click still goes to Blender.
 
+bl_info = {
+    "name": "See View",
+    "author": "Spider1642, based on GhostView by JR3DFUL",
+    "version": (0, 2, 0),
+    "blender": (4, 2, 0),
+    "location": "Top Bar (right side)",
+    "description": "See-through 3D Viewport with opacity slider (Windows only)",
+    "category": "3D View",
+    "doc_url": "https://github.com/Spider1642/See-view",
+    # License: GPL-3.0-or-later (see LICENSE)
+}
+
 import bpy, sys, gpu
 import numpy as np  # bundled with Blender
 from gpu_extras.batch import batch_for_shader
