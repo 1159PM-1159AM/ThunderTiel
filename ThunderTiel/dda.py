@@ -5,7 +5,7 @@
 # browser, video players), and it still honours WDA_EXCLUDEFROMCAPTURE, so
 # the Blender window is left out of the image.
 #
-# Windows 8+ only. Used from the See View capture thread only.
+# Windows 8+ only. Used from the ThunderTiel capture thread only.
 
 import ctypes
 from ctypes import wintypes as wt

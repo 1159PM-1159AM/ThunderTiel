@@ -1,5 +1,5 @@
 bl_info = {
-    "name": "See View",
+    "name": "ThunderTiel",
     "author": "Spider1642",
     "version": (1, 0, 0),
     "blender": (5, 2, 0),
@@ -162,7 +162,7 @@ def capture_loop(stop):
                     dup = None
                     continue
                 except Exception as e:
-                    print("See View: desktop duplication unavailable, using GDI:", e)
+                    print("ThunderTiel: desktop duplication unavailable, using GDI:", e)
                     if dup is not None:
                         dup.close()
                     dup, use_gdi = None, True
@@ -201,7 +201,7 @@ def get_shader():
     nothing was drawn, i.e. on the background, so models stay opaque."""
     global _shader
     if _shader is None:
-        iface = gpu.types.GPUStageInterfaceInfo("seeview_iface")
+        iface = gpu.types.GPUStageInterfaceInfo("thundertiel_iface")
         iface.smooth('VEC2', "uv")
         info = gpu.types.GPUShaderCreateInfo()
         info.push_constant('FLOAT', "depth")
@@ -227,7 +227,7 @@ def get_shader():
 
 
 def draw_backdrop():
-    p = bpy.context.window_manager.see_view_props
+    p = bpy.context.window_manager.thundertiel_props
     if not p.opacity_enabled or p.window_opacity >= 100:
         return
     r = bpy.context.region
@@ -244,7 +244,7 @@ def draw_backdrop():
             buf = gpu.types.Buffer('FLOAT', arr.size, arr.reshape(-1))
             tex = gpu.types.GPUTexture((w, h), format='RGBA32F', data=buf)
         except Exception as e:
-            print("See View: texture upload failed:", e)
+            print("ThunderTiel: texture upload failed:", e)
             return
         up = _state["uploaded"][key] = (serial, tex)
     tex = up[1]
@@ -270,7 +270,7 @@ def draw_backdrop():
 def redraw_tick():
     """Main thread: publish viewport rects to the capture thread, redraw when a new frame is in."""
     wm = bpy.context.window_manager
-    p = getattr(wm, "see_view_props", None)
+    p = getattr(wm, "thundertiel_props", None)
     hwnd = _state["hwnd"]
     if p is None or not p.opacity_enabled or not hwnd:
         _state["timer_on"] = False
@@ -301,7 +301,7 @@ def redraw_tick():
             if k in fresh and (up is None or up[0] != fresh[k]):
                 area.tag_redraw()
     except Exception as e:
-        print("See View: stopped:", e)
+        print("ThunderTiel: stopped:", e)
         _state["timer_on"] = False
         return None
     return 1.0 / REDRAW_FPS
@@ -317,14 +317,14 @@ def set_enabled(on):
         _state["hwnd"] = hwnd
         if not set_capture_excluded(hwnd, True):
             # Without the exclusion the capture would show Blender itself.
-            print("See View: SetWindowDisplayAffinity failed (needs Windows 10 2004 or newer)")
+            print("ThunderTiel: SetWindowDisplayAffinity failed (needs Windows 10 2004 or newer)")
             return
         set_not_occluding(hwnd, True)
         if _state["handler"] is None:
             _state["handler"] = bpy.types.SpaceView3D.draw_handler_add(draw_backdrop, (), 'WINDOW', 'POST_VIEW')
         if _state["thread"] is None:
             stop = threading.Event()
-            t = threading.Thread(target=capture_loop, args=(stop,), daemon=True, name="SeeViewCapture")
+            t = threading.Thread(target=capture_loop, args=(stop,), daemon=True, name="ThunderTielCapture")
             _state["stop"], _state["thread"] = stop, t
             t.start()
         if not bpy.app.timers.is_registered(redraw_tick):
@@ -363,7 +363,7 @@ def upd_enabled(s, c):
 
 # ================================================================ UI (same as GhostView)
 
-class WinOpacityProps(bpy.types.PropertyGroup):
+class ThunderTielProps(bpy.types.PropertyGroup):
     window_opacity: bpy.props.FloatProperty(name="Viewport Opacity", default=60, min=0, max=100, step=100, precision=0, subtype='PERCENTAGE', update=upd_opacity)
     opacity_enabled: bpy.props.BoolProperty(name="See-through Viewport", default=False, update=upd_enabled)
     opacity_locked: bpy.props.BoolProperty(name="Lock", default=False)
@@ -372,21 +372,21 @@ class WinOpacityProps(bpy.types.PropertyGroup):
         description="Only the empty background is see-through; models stay fully visible",
         default=True, update=upd_opacity)
 
-class WINOPACITY_OT_toggle(bpy.types.Operator):
-    bl_idname = "winopacity.toggle"
+class THUNDERTIEL_OT_toggle(bpy.types.Operator):
+    bl_idname = "thundertiel.toggle"
     bl_label = "Toggle See-through Viewport"
     bl_description = "Toggle see-through 3D Viewport on/off"
     def execute(self, context):
         if not SUPPORTED:
-            self.report({'WARNING'}, "See View works on Windows only")
+            self.report({'WARNING'}, "ThunderTiel works on Windows only")
             return {'CANCELLED'}
-        p = context.window_manager.see_view_props
+        p = context.window_manager.thundertiel_props
         p.opacity_enabled = not p.opacity_enabled
         return {'FINISHED'}
 
 def draw(s, c):
     if c.region.alignment == 'RIGHT':
-        p = c.window_manager.see_view_props
+        p = c.window_manager.thundertiel_props
         r = s.layout.row(align=True)
         r.separator(factor=1)
         ic = _icons.get("bird_on" if p.opacity_enabled else "bird_off") if _icons else None
@@ -403,8 +403,8 @@ def draw(s, c):
         m.prop(p, "keep_models", text="", icon='MESH_CUBE' if p.keep_models else 'CUBE', emboss=False)
         r.prop(p, "opacity_locked", text="", icon='LOCKED' if p.opacity_locked else 'UNLOCKED', emboss=False)
 
-class SeeViewPreferences(bpy.types.AddonPreferences):
-    # Kept only to undo the magenta theme background left by See View 0.1.
+class ThunderTielPreferences(bpy.types.AddonPreferences):
+    # Kept only to undo the magenta theme background left by See View 0.1 (old name).
     bl_idname = __package__
     has_saved: bpy.props.BoolProperty(default=False)
     saved_type: bpy.props.StringProperty(default='SINGLE_COLOR')
@@ -413,8 +413,8 @@ class SeeViewPreferences(bpy.types.AddonPreferences):
     def draw(self, context):
         col = self.layout.column()
         if not SUPPORTED:
-            col.label(text="See View works on Windows only.", icon='ERROR')
-        col.label(text="Blender is hidden from screenshots/screen sharing while See View is on.", icon='INFO')
+            col.label(text="ThunderTiel works on Windows only.", icon='ERROR')
+        col.label(text="Blender is hidden from screenshots/screen sharing while ThunderTiel is on.", icon='INFO')
 
 def undo_old_magenta_theme():
     try:
@@ -429,10 +429,10 @@ def undo_old_magenta_theme():
             else:
                 g.high_gradient = (0.188, 0.188, 0.188)
     except Exception as e:
-        print("See View: could not reset theme:", e)
+        print("ThunderTiel: could not reset theme:", e)
 
 addon_keymaps = []
-classes = [WinOpacityProps, WINOPACITY_OT_toggle, SeeViewPreferences]
+classes = [ThunderTielProps, THUNDERTIEL_OT_toggle, ThunderTielPreferences]
 
 _icons = None
 
@@ -457,20 +457,20 @@ def register():
     load_icons()
     for cls in classes:
         bpy.utils.register_class(cls)
-    bpy.types.WindowManager.see_view_props = bpy.props.PointerProperty(type=WinOpacityProps)
+    bpy.types.WindowManager.thundertiel_props = bpy.props.PointerProperty(type=ThunderTielProps)
     bpy.types.TOPBAR_HT_upper_bar.append(draw)
     undo_old_magenta_theme()
     kc = bpy.context.window_manager.keyconfigs.addon
     if kc:
         km = kc.keymaps.new(name="Window", space_type='EMPTY')
-        kmi = km.keymap_items.new("winopacity.toggle", type='H', value='PRESS', ctrl=True, alt=True, shift=True)
+        kmi = km.keymap_items.new("thundertiel.toggle", type='H', value='PRESS', ctrl=True, alt=True, shift=True)
         addon_keymaps.append((km, kmi))
 
 def unregister():
     free_icons()
     set_enabled(False)
     bpy.types.TOPBAR_HT_upper_bar.remove(draw)
-    del bpy.types.WindowManager.see_view_props
+    del bpy.types.WindowManager.thundertiel_props
     for cls in reversed(classes):
         bpy.utils.unregister_class(cls)
     for km, kmi in addon_keymaps:
