@@ -1,14 +1,16 @@
 schema_version = "1.0.0"
 
-id = "ghostview"
-name = "GhostView"
-version = "1.0.2"
-tagline = "Adjust Window Opacity"
-maintainer = "JR3DFUL"
+id = "see_view"
+name = "See View"
+version = "0.1.0"
+tagline = "See-through 3D Viewport background, based on GhostView"
+maintainer = "Spider1642 (fork of GhostView by JR3DFUL)"
 type = "add-on"
 
 blender_version_min = "4.2.0"
 
 license = ["SPDX:GPL-3.0-or-later"]
 
-tags = ["User Interface", "System"]
+tags = ["User Interface", "3D View"]
+
+platforms = ["windows-x64", "windows-arm64"]
