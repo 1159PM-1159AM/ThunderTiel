@@ -2,8 +2,8 @@ schema_version = "1.0.0"
 
 id = "see_view"
 name = "See View"
-version = "0.1.0"
-tagline = "See-through 3D Viewport background, based on GhostView"
+version = "0.2.0"
+tagline = "See-through 3D Viewport with opacity slider"
 maintainer = "Spider1642 (fork of GhostView by JR3DFUL)"
 type = "add-on"
 
