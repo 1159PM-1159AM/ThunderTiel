@@ -7,8 +7,9 @@
 #
 #   1. The Blender window is excluded from screen capture
 #      (SetWindowDisplayAffinity / WDA_EXCLUDEFROMCAPTURE, Windows 10 2004+).
-#   2. A timer grabs the part of the screen behind each 3D Viewport. Because
-#      Blender is excluded, this is whatever is *behind* the Blender window.
+#   2. A background thread grabs (full resolution) the part of the screen
+#      behind each 3D Viewport. Because Blender is excluded, this is whatever
+#      is *behind* the Blender window.
 #   3. That image is drawn over the viewport with (100% - opacity) alpha.
 #
 # Nothing about the real window changes, so every click still goes to Blender.
@@ -16,7 +17,7 @@
 bl_info = {
     "name": "See View",
     "author": "Spider1642, based on GhostView by JR3DFUL",
-    "version": (0, 2, 0),
+    "version": (0, 3, 0),
     "blender": (4, 2, 0),
     "location": "Top Bar (right side)",
     "description": "See-through 3D Viewport with opacity slider (Windows only)",
@@ -30,8 +31,8 @@ import numpy as np  # bundled with Blender
 from gpu_extras.batch import batch_for_shader
 
 SUPPORTED = sys.platform == "win32"
-CAPTURE_SCALE = 0.5     # capture at half resolution, plenty for a ghosted backdrop
-FPS = 30
+CAPTURE_FPS = 60     # background capture thread rate
+REDRAW_FPS = 60      # how often the viewport is refreshed with a new frame
 
 # ================================================================ Win32
 
@@ -54,14 +55,13 @@ if SUPPORTED:
         (g32.SelectObject, P, [P, P]),
         (g32.DeleteObject, wt.BOOL, [P]),
         (g32.DeleteDC, wt.BOOL, [P]),
-        (g32.SetStretchBltMode, ctypes.c_int, [P, ctypes.c_int]),
-        (g32.StretchBlt, wt.BOOL, [P] + [ctypes.c_int] * 4 + [P] + [ctypes.c_int] * 4 + [wt.DWORD]),
+        (g32.BitBlt, wt.BOOL, [P] + [ctypes.c_int] * 4 + [P, ctypes.c_int, ctypes.c_int, wt.DWORD]),
         (g32.GetDIBits, ctypes.c_int, [P, P, wt.UINT, wt.UINT, P, P, wt.UINT]),
     ]:
         fn.restype, fn.argtypes = res, args
 
     WDA_NONE, WDA_EXCLUDEFROMCAPTURE = 0x0, 0x11
-    SRCCOPY, HALFTONE = 0x00CC0020, 4
+    SRCCOPY = 0x00CC0020
 
     class BITMAPINFOHEADER(ctypes.Structure):
         _fields_ = [("biSize", wt.DWORD), ("biWidth", wt.LONG), ("biHeight", wt.LONG),
@@ -80,20 +80,36 @@ if SUPPORTED:
         u32.GetClientRect(hwnd, ctypes.byref(rc))
         return pt.x, pt.y, rc.bottom - rc.top
 
-    def grab(sx, sy, sw, sh, dw, dh, dest_ptr):
-        """Copy screen rect (sx, sy, sw, sh) scaled to dw x dh BGRA, top-down, into dest_ptr."""
-        sdc = u32.GetDC(None)
-        mdc = g32.CreateCompatibleDC(sdc)
-        bmp = g32.CreateCompatibleBitmap(sdc, dw, dh)
-        old = g32.SelectObject(mdc, bmp)
-        g32.SetStretchBltMode(mdc, HALFTONE)
-        g32.StretchBlt(mdc, 0, 0, dw, dh, sdc, sx, sy, sw, sh, SRCCOPY)
-        g32.SelectObject(mdc, old)
-        bi = BITMAPINFOHEADER(ctypes.sizeof(BITMAPINFOHEADER), dw, -dh, 1, 32, 0, 0, 0, 0, 0, 0)
-        g32.GetDIBits(mdc, bmp, 0, dh, dest_ptr, ctypes.byref(bi), 0)
-        g32.DeleteObject(bmp)
-        g32.DeleteDC(mdc)
-        u32.ReleaseDC(None, sdc)
+    class Grabber:
+        """Full-resolution BitBlt into a reused GDI bitmap. Used from the capture thread only."""
+        def __init__(self):
+            self.sdc = self.mdc = self.bmp = self.old = None
+            self.size = (0, 0)
+            self.bi = BITMAPINFOHEADER()
+
+        def _alloc(self, w, h):
+            self.free()
+            self.sdc = u32.GetDC(None)
+            self.mdc = g32.CreateCompatibleDC(self.sdc)
+            self.bmp = g32.CreateCompatibleBitmap(self.sdc, w, h)
+            self.size = (w, h)
+            self.bi = BITMAPINFOHEADER(ctypes.sizeof(BITMAPINFOHEADER), w, -h, 1, 32, 0, 0, 0, 0, 0, 0)
+
+        def grab(self, sx, sy, w, h, out):
+            """Screen rect -> out (uint8 array h x w x 4, BGRA, top-down)."""
+            if self.size != (w, h):
+                self._alloc(w, h)
+            old = g32.SelectObject(self.mdc, self.bmp)
+            g32.BitBlt(self.mdc, 0, 0, w, h, self.sdc, sx, sy, SRCCOPY)
+            g32.SelectObject(self.mdc, old)
+            g32.GetDIBits(self.mdc, self.bmp, 0, h, out.ctypes.data, ctypes.byref(self.bi), 0)
+
+        def free(self):
+            if self.bmp: g32.DeleteObject(self.bmp)
+            if self.mdc: g32.DeleteDC(self.mdc)
+            if self.sdc: u32.ReleaseDC(None, self.sdc)
+            self.sdc = self.mdc = self.bmp = None
+            self.size = (0, 0)
 else:
     def set_capture_excluded(hwnd, on):
         return False
@@ -101,25 +117,90 @@ else:
 
 # ================================================================ drawing
 
-_state = {"hwnd": None, "handler": None, "frames": {}}
+import threading
+
+_state = {"hwnd": None, "handler": None, "timer_on": False,
+          "rects": {},      # region ptr -> (sx, sy, w, h) screen rect, written by main thread
+          "frames": {},     # region ptr -> [float32 array, serial], written by capture thread
+          "uploaded": {},   # region ptr -> (serial, GPUTexture), main thread only
+          "thread": None, "stop": None, "lock": threading.Lock()}
+
+
+def capture_loop(stop):
+    """Background thread: grab the screen behind each viewport, convert to float.
+    ctypes and numpy release the GIL, so Blender's UI is not blocked."""
+    grabbers, bgra, serial = {}, {}, 0
+    try:
+        while not stop.wait(1.0 / CAPTURE_FPS):
+            with _state["lock"]:
+                rects = dict(_state["rects"])
+            for key, (sx, sy, w, h) in rects.items():
+                g = grabbers.setdefault(key, Grabber())
+                a = bgra.get(key)
+                if a is None or a.shape[:2] != (h, w):
+                    a = bgra[key] = np.empty((h, w, 4), dtype=np.uint8)
+                g.grab(sx, sy, w, h, a)
+                f = a.astype(np.float32)   # new array each frame: no tearing
+                serial += 1
+                with _state["lock"]:
+                    _state["frames"][key] = (f, serial)
+            for key in list(grabbers):
+                if key not in rects:
+                    grabbers.pop(key).free()
+                    bgra.pop(key, None)
+    finally:
+        for g in grabbers.values():
+            g.free()
+
+
+_shader = None
+def get_shader():
+    """Draws a BGRA (0..255) texture as RGB with a uniform alpha."""
+    global _shader
+    if _shader is None:
+        iface = gpu.types.GPUStageInterfaceInfo("seeview_iface")
+        iface.smooth('VEC2', "uv")
+        info = gpu.types.GPUShaderCreateInfo()
+        info.push_constant('MAT4', "ModelViewProjectionMatrix")
+        info.push_constant('FLOAT', "alpha")
+        info.sampler(0, 'FLOAT_2D', "image")
+        info.vertex_in(0, 'VEC2', "pos")
+        info.vertex_in(1, 'VEC2', "texCoord")
+        info.vertex_out(iface)
+        info.fragment_out(0, 'VEC4', "FragColor")
+        info.vertex_source(
+            "void main() { uv = texCoord;"
+            " gl_Position = ModelViewProjectionMatrix * vec4(pos, 0.0, 1.0); }")
+        info.fragment_source(
+            "void main() { vec4 c = texture(image, uv) * (1.0 / 255.0);"
+            " FragColor = vec4(c.b, c.g, c.r, alpha); }")
+        _shader = gpu.shader.create_from_info(info)
+    return _shader
+
 
 def draw_backdrop():
     p = bpy.context.window_manager.see_view_props
     if not p.opacity_enabled or p.window_opacity >= 100:
         return
     r = bpy.context.region
-    f = _state["frames"].get(r.as_pointer())
-    if not f:
+    key = r.as_pointer()
+    with _state["lock"]:
+        f = _state["frames"].get(key)
+    if f is None:
         return
-    if f["tex"] is None:
+    arr, serial = f
+    up = _state["uploaded"].get(key)
+    if up is None or up[0] != serial:
+        h, w = arr.shape[:2]
         try:
-            f["tex"] = gpu.types.GPUTexture((f["w"], f["h"]), format='RGBA16F', data=f["buf"])
+            buf = gpu.types.Buffer('FLOAT', arr.size, arr.reshape(-1))
+            tex = gpu.types.GPUTexture((w, h), format='RGBA32F', data=buf)
         except Exception as e:
             print("See View: texture upload failed:", e)
-            _state["frames"].pop(r.as_pointer(), None)
             return
-    tex = f["tex"]
-    sh = gpu.shader.from_builtin('IMAGE_COLOR')
+        up = _state["uploaded"][key] = (serial, tex)
+    tex = up[1]
+    sh = get_shader()
     W, H = r.width, r.height
     # DIB rows are top-down, texture rows bottom-up: flip v.
     batch = batch_for_shader(sh, 'TRIS', {
@@ -128,51 +209,52 @@ def draw_backdrop():
         indices=((0, 1, 2), (0, 2, 3)))
     gpu.state.blend_set('ALPHA')
     sh.bind()
-    sh.uniform_float("color", (1.0, 1.0, 1.0, 1.0 - p.window_opacity / 100))
+    sh.uniform_float("ModelViewProjectionMatrix",
+                     gpu.matrix.get_projection_matrix() @ gpu.matrix.get_model_view_matrix())
+    sh.uniform_float("alpha", 1.0 - p.window_opacity / 100)
     sh.uniform_sampler("image", tex)
     batch.draw(sh)
     gpu.state.blend_set('NONE')
 
-def _to_gpu_buffer(bgra):
-    """BGRA uint8 (h, w, 4) -> RGBA float Buffer with alpha 1."""
-    rgba = bgra[..., [2, 1, 0, 3]].astype(np.float32)
-    rgba *= 1.0 / 255.0
-    rgba[..., 3] = 1.0
-    return gpu.types.Buffer('FLOAT', rgba.size, rgba.ravel())
 
-def capture_tick():
+def redraw_tick():
+    """Main thread: publish viewport rects to the capture thread, redraw when a new frame is in."""
     wm = bpy.context.window_manager
     p = getattr(wm, "see_view_props", None)
     hwnd = _state["hwnd"]
     if p is None or not p.opacity_enabled or not hwnd:
-        _state["frames"].clear()
+        _state["timer_on"] = False
         return None
     try:
         cx, cy, ch = window_client_info(hwnd)
-        seen = set()
+        rects, areas = {}, {}
         win = wm.windows[0]  # main window = the one excluded from capture
         for area in win.screen.areas:
             if area.type != 'VIEW_3D':
                 continue
             for r in area.regions:
-                if r.type != 'WINDOW' or r.width < 2 or r.height < 2:
-                    continue
-                key = r.as_pointer()
-                seen.add(key)
-                dw, dh = max(1, int(r.width * CAPTURE_SCALE)), max(1, int(r.height * CAPTURE_SCALE))
-                bgra = np.empty((dh, dw, 4), dtype=np.uint8)
-                sx = cx + r.x
-                sy = cy + ch - (r.y + r.height)
-                grab(sx, sy, r.width, r.height, dw, dh, bgra.ctypes.data)
-                _state["frames"][key] = {"buf": _to_gpu_buffer(bgra), "w": dw, "h": dh, "tex": None}
+                if r.type == 'WINDOW' and r.width > 1 and r.height > 1:
+                    key = r.as_pointer()
+                    rects[key] = (cx + r.x, cy + ch - (r.y + r.height), r.width, r.height)
+                    areas[key] = area
+        with _state["lock"]:
+            _state["rects"] = rects
+            for k in list(_state["frames"]):
+                if k not in rects:
+                    del _state["frames"][k]
+            fresh = {k: s for k, (_, s) in _state["frames"].items()}
+        for k in list(_state["uploaded"]):
+            if k not in rects:
+                del _state["uploaded"][k]
+        for k, area in areas.items():
+            up = _state["uploaded"].get(k)
+            if k in fresh and (up is None or up[0] != fresh[k]):
                 area.tag_redraw()
-        for k in list(_state["frames"]):
-            if k not in seen:
-                del _state["frames"][k]
     except Exception as e:
-        print("See View: capture stopped:", e)
+        print("See View: stopped:", e)
+        _state["timer_on"] = False
         return None
-    return 1.0 / FPS
+    return 1.0 / REDRAW_FPS
 
 
 # ================================================================ on / off
@@ -189,16 +271,28 @@ def set_enabled(on):
             return
         if _state["handler"] is None:
             _state["handler"] = bpy.types.SpaceView3D.draw_handler_add(draw_backdrop, (), 'WINDOW', 'POST_PIXEL')
-        if not bpy.app.timers.is_registered(capture_tick):
-            bpy.app.timers.register(capture_tick, first_interval=0.05)
+        if _state["thread"] is None:
+            stop = threading.Event()
+            t = threading.Thread(target=capture_loop, args=(stop,), daemon=True, name="SeeViewCapture")
+            _state["stop"], _state["thread"] = stop, t
+            t.start()
+        if not bpy.app.timers.is_registered(redraw_tick):
+            bpy.app.timers.register(redraw_tick, first_interval=0.0)
     else:
         set_capture_excluded(_state["hwnd"], False)
-        if bpy.app.timers.is_registered(capture_tick):
-            bpy.app.timers.unregister(capture_tick)
+        if bpy.app.timers.is_registered(redraw_tick):
+            bpy.app.timers.unregister(redraw_tick)
+        if _state["thread"] is not None:
+            _state["stop"].set()
+            _state["thread"].join(timeout=1.0)
+            _state["thread"] = _state["stop"] = None
         if _state["handler"] is not None:
             bpy.types.SpaceView3D.draw_handler_remove(_state["handler"], 'WINDOW')
             _state["handler"] = None
-        _state["frames"].clear()
+        with _state["lock"]:
+            _state["frames"].clear()
+            _state["rects"] = {}
+        _state["uploaded"].clear()
     for w in bpy.context.window_manager.windows:
         for a in w.screen.areas:
             if a.type == 'VIEW_3D':

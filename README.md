@@ -19,7 +19,7 @@ Copy this folder (named `see_view`) into `%APPDATA%\Blender Foundation\Blender\<
 The real window is never made transparent. Instead:
 
 1. The Blender window is hidden from screen capture (`SetWindowDisplayAffinity` with `WDA_EXCLUDEFROMCAPTURE`).
-2. About 30 times a second, See View grabs the part of the screen behind each 3D Viewport. Because Blender is hidden from capture, that is whatever is *behind* Blender.
+2. A background thread grabs, at full resolution and up to 60 times a second, the part of the screen behind each 3D Viewport. Because Blender is hidden from capture, that is whatever is *behind* Blender.
 3. That image is drawn over the viewport at the chosen opacity.
 
 Because the window itself is untouched, there is no colour key, no pink fringe, and no click-through.
@@ -28,7 +28,6 @@ Because the window itself is untouched, there is no colour key, no pink fringe, 
 
 * **Windows 10 (2004) or newer only.**
 * While it is on, Blender does not show up in screenshots, screen recordings or screen sharing (that is what step 1 does). Turn it off before recording.
-* The backdrop is captured at half resolution, so it is slightly soft.
 * Only 3D Viewports in the main Blender window are see-through.
 
 ## License
