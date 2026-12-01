@@ -359,7 +359,7 @@ def upd_enabled(s, c):
 # ================================================================ UI (same as GhostView)
 
 class WinOpacityProps(bpy.types.PropertyGroup):
-    window_opacity: bpy.props.FloatProperty(name="Viewport Opacity", default=60, min=10, max=100, step=100, precision=0, subtype='PERCENTAGE', update=upd_opacity)
+    window_opacity: bpy.props.FloatProperty(name="Viewport Opacity", default=60, min=0, max=100, step=100, precision=0, subtype='PERCENTAGE', update=upd_opacity)
     opacity_enabled: bpy.props.BoolProperty(name="See-through Viewport", default=False, update=upd_enabled)
     opacity_locked: bpy.props.BoolProperty(name="Lock", default=False)
     keep_models: bpy.props.BoolProperty(
