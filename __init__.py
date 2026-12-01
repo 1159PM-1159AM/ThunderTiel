@@ -17,7 +17,7 @@
 bl_info = {
     "name": "See View",
     "author": "Spider1642, based on GhostView by JR3DFUL",
-    "version": (0, 4, 1),
+    "version": (0, 4, 2),
     "blender": (4, 2, 0),
     "location": "Top Bar (right side)",
     "description": "See-through 3D Viewport with opacity slider (Windows only)",
@@ -51,6 +51,9 @@ if SUPPORTED:
         (u32.GetClientRect, wt.BOOL, [P, ctypes.POINTER(wt.RECT)]),
         (u32.SetWindowDisplayAffinity, wt.BOOL, [P, wt.DWORD]),
         (u32.IsWindow, wt.BOOL, [P]),
+        (u32.GetWindowLongW, wt.LONG, [P, ctypes.c_int]),
+        (u32.SetWindowLongW, wt.LONG, [P, ctypes.c_int, wt.LONG]),
+        (u32.SetLayeredWindowAttributes, wt.BOOL, [P, wt.DWORD, ctypes.c_ubyte, wt.DWORD]),
         (g32.CreateCompatibleDC, P, [P]),
         (g32.CreateCompatibleBitmap, P, [P, ctypes.c_int, ctypes.c_int]),
         (g32.SelectObject, P, [P, P]),
@@ -74,6 +77,25 @@ if SUPPORTED:
         if hwnd and u32.IsWindow(hwnd):
             return bool(u32.SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE if on else WDA_NONE))
         return False
+
+    GWL_EXSTYLE, WS_EX_LAYERED, LWA_ALPHA = -20, 0x80000, 0x2
+
+    def set_not_occluding(hwnd, on):
+        """Browsers (Chrome/Edge) stop drawing, and video goes black, when a window
+        covers them completely, e.g. a maximised Blender. They ignore windows that
+        are not fully opaque, so make Blender 254/255 opaque: invisible to the eye,
+        and clicks still land on Blender (only alpha 0 passes clicks through)."""
+        if not (hwnd and u32.IsWindow(hwnd)):
+            return
+        s = u32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+        if on:
+            _state["had_layered"] = bool(s & WS_EX_LAYERED)
+            u32.SetWindowLongW(hwnd, GWL_EXSTYLE, s | WS_EX_LAYERED)
+            u32.SetLayeredWindowAttributes(hwnd, 0, 254, LWA_ALPHA)
+        else:
+            u32.SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA)
+            if not _state.get("had_layered"):
+                u32.SetWindowLongW(hwnd, GWL_EXSTYLE, s & ~WS_EX_LAYERED)
 
     def window_client_info(hwnd):
         pt, rc = wt.POINT(0, 0), wt.RECT()
@@ -306,6 +328,7 @@ def set_enabled(on):
             # Without the exclusion the capture would show Blender itself.
             print("See View: SetWindowDisplayAffinity failed (needs Windows 10 2004 or newer)")
             return
+        set_not_occluding(hwnd, True)
         if _state["handler"] is None:
             _state["handler"] = bpy.types.SpaceView3D.draw_handler_add(draw_backdrop, (), 'WINDOW', 'POST_PIXEL')
         if _state["thread"] is None:
@@ -317,6 +340,8 @@ def set_enabled(on):
             bpy.app.timers.register(redraw_tick, first_interval=0.0)
     else:
         set_capture_excluded(_state["hwnd"], False)
+        if SUPPORTED:
+            set_not_occluding(_state["hwnd"], False)
         if bpy.app.timers.is_registered(redraw_tick):
             bpy.app.timers.unregister(redraw_tick)
         if _state["thread"] is not None:

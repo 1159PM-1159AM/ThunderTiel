@@ -30,6 +30,7 @@ Because the window itself is untouched, there is no colour key, no pink fringe, 
 * While it is on, Blender does not show up in screenshots, screen recordings or screen sharing (that is what step 1 does). Turn it off before recording.
 * Only 3D Viewports in the main Blender window are see-through.
 * HDR displays and rotated monitors fall back to GDI capture (video may be black there).
+* If a browser video still goes black or freezes while Blender is maximised, the browser thinks it is hidden and has stopped drawing. See View sets Blender to 254/255 opacity (invisible) to avoid this; if your browser still does it, open `chrome://flags` (or `edge://flags`), set **Calculate window occlusion on Windows** to *Disabled*, and restart the browser.
 * DRM-protected video (Netflix etc.) stays black, Windows masks it on purpose.
 
 ## License
