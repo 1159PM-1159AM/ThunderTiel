@@ -389,11 +389,7 @@ def draw(s, c):
         p = c.window_manager.see_view_props
         r = s.layout.row(align=True)
         r.separator(factor=1)
-        ic = _icons.get("bird_on" if p.opacity_enabled else "bird_off") if _icons else None
-        if ic:
-            r.prop(p, "opacity_enabled", text="", icon_value=ic.icon_id, emboss=False)
-        else:
-            r.prop(p, "opacity_enabled", text="", icon='GHOST_ENABLED' if p.opacity_enabled else 'GHOST_DISABLED', emboss=False)
+        r.prop(p, "opacity_enabled", text="", icon='GHOST_ENABLED' if p.opacity_enabled else 'GHOST_DISABLED', emboss=False)
         sub = r.row(align=True)
         sub.ui_units_x = 4.5
         sub.enabled = not p.opacity_locked and p.opacity_enabled
@@ -434,27 +430,7 @@ def undo_old_magenta_theme():
 addon_keymaps = []
 classes = [WinOpacityProps, WINOPACITY_OT_toggle, SeeViewPreferences]
 
-_icons = None
-
-def load_icons():
-    global _icons
-    import os, bpy.utils.previews
-    _icons = bpy.utils.previews.new()
-    d = os.path.join(os.path.dirname(__file__), "icons")
-    for name in ("bird_on", "bird_off"):
-        f = os.path.join(d, name + ".png")
-        if os.path.exists(f):
-            _icons.load(name, f, 'IMAGE')
-
-def free_icons():
-    global _icons
-    if _icons is not None:
-        import bpy.utils.previews
-        bpy.utils.previews.remove(_icons)
-        _icons = None
-
 def register():
-    load_icons()
     for cls in classes:
         bpy.utils.register_class(cls)
     bpy.types.WindowManager.see_view_props = bpy.props.PointerProperty(type=WinOpacityProps)
@@ -467,7 +443,6 @@ def register():
         addon_keymaps.append((km, kmi))
 
 def unregister():
-    free_icons()
     set_enabled(False)
     bpy.types.TOPBAR_HT_upper_bar.remove(draw)
     del bpy.types.WindowManager.see_view_props
