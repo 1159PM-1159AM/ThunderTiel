@@ -1,0 +1,14 @@
+schema_version = "1.0.0"
+
+id = "ghostview"
+name = "GhostView"
+version = "1.0.2"
+tagline = "Adjust Window Opacity"
+maintainer = "JR3DFUL"
+type = "add-on"
+
+blender_version_min = "4.2.0"
+
+license = ["SPDX:GPL-3.0-or-later"]
+
+tags = ["User Interface", "System"]
