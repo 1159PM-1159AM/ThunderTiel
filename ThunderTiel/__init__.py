@@ -129,7 +129,47 @@ _state = {"hwnd": None, "handler": None, "timer_on": False,
           "rects": {},      # region ptr -> (sx, sy, w, h) screen rect, written by main thread
           "frames": {},     # region ptr -> [float32 array, serial], written by capture thread
           "uploaded": {},   # region ptr -> (serial, GPUTexture), main thread only
-          "thread": None, "stop": None, "lock": threading.Lock()}
+          "thread": None, "stop": None, "lock": threading.Lock(),
+          "frozen": False,  # backdrop held still while a screenshot tool captures Blender
+          "snap": None}     # snapkey.SnapHook while ThunderTiel is on
+
+
+# ---- let screenshot tools capture Blender (see snapkey.py)
+
+def _snap_begin(wait):
+    import time
+    _state["frozen"] = True
+    time.sleep(wait)
+    set_capture_excluded(_state["hwnd"], False)
+
+def _snap_end():
+    if _state["thread"] is not None:   # still on: hide from capture again, resume live backdrop
+        set_capture_excluded(_state["hwnd"], True)
+    _state["frozen"] = False
+
+def _addon_prefs():
+    a = bpy.context.preferences.addons.get(__package__)
+    return a.preferences if a else None
+
+def start_snap_hook():
+    stop_snap_hook()
+    p = _addon_prefs()
+    if not SUPPORTED or p is None or not p.snap_enabled or _state["thread"] is None:
+        return
+    from . import snapkey
+    h = snapkey.SnapHook(p.snap_hotkey, _snap_begin, _snap_end)
+    h.start()
+    _state["snap"] = h
+
+def stop_snap_hook():
+    if _state["snap"] is not None:
+        _state["snap"].stop()
+        _state["snap"] = None
+    _state["frozen"] = False
+
+def upd_snap(s, c):
+    if _state["thread"] is not None:
+        start_snap_hook()
 
 
 def capture_loop(stop):
@@ -142,6 +182,8 @@ def capture_loop(stop):
     grabbers, bgra, serial, last_rects = {}, {}, 0, {}
     try:
         while not stop.wait(1.0 / CAPTURE_FPS):
+            if _state["frozen"]:
+                continue      # a screenshot is being taken: keep the last frame
             with _state["lock"]:
                 rects = dict(_state["rects"])
             if not rects:
@@ -330,7 +372,9 @@ def set_enabled(on):
             t.start()
         if not bpy.app.timers.is_registered(redraw_tick):
             bpy.app.timers.register(redraw_tick, first_interval=0.0)
+        start_snap_hook()
     else:
+        stop_snap_hook()
         set_capture_excluded(_state["hwnd"], False)
         if SUPPORTED:
             set_not_occluding(_state["hwnd"], False)
@@ -434,12 +478,33 @@ class ThunderTielPreferences(bpy.types.AddonPreferences):
     has_saved: bpy.props.BoolProperty(default=False)
     saved_type: bpy.props.StringProperty(default='SINGLE_COLOR')
     saved_color: bpy.props.FloatVectorProperty(size=3, subtype='COLOR_GAMMA', default=(0.188, 0.188, 0.188))
+    snap_enabled: bpy.props.BoolProperty(
+        name="Allow Screenshots",
+        description="When the screenshot hotkey is pressed, briefly let screenshot tools (Snipaste, Print Screen...) capture Blender with the backdrop",
+        default=True, update=upd_snap)
+    snap_hotkey: bpy.props.StringProperty(
+        name="Screenshot Hotkey",
+        description="The hotkey of your screenshot tool, e.g. F1 (Snipaste), PrintScreen, Ctrl+Shift+A, Win+Shift+S",
+        default="F1", update=upd_snap)
 
     def draw(self, context):
         col = self.layout.column()
         if not SUPPORTED:
             col.label(text="ThunderTiel works on Windows only.", icon='ERROR')
         col.label(text="Blender is hidden from screenshots/screen sharing while ThunderTiel is on.", icon='INFO')
+        col.separator()
+        col.prop(self, "snap_enabled")
+        row = col.row()
+        row.enabled = self.snap_enabled
+        row.prop(self, "snap_hotkey")
+        if self.snap_enabled:
+            ok = True
+            if SUPPORTED:
+                from . import snapkey
+                ok = snapkey.parse_hotkey(self.snap_hotkey) is not None
+            if not ok:
+                col.label(text="Hotkey not understood. Examples: F1, PrintScreen, Ctrl+Shift+A", icon='ERROR')
+            col.label(text="Pressing it pauses the backdrop for a moment so the screenshot shows what you see.")
 
 def undo_old_magenta_theme():
     try:
