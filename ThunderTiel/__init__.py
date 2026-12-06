@@ -386,7 +386,9 @@ class THUNDERTIEL_OT_toggle(bpy.types.Operator):
         p.opacity_enabled = not p.opacity_enabled
         return {'FINISHED'}
 
-ICON_SCALE_X = 0.8   # < 1 packs the icon buttons closer together
+ICON_SCALE_X = 1.0   # icon button width (1 = Blender default)
+GAP = 0.25           # space between controls
+EDGE = 0.6           # space between the frame and the first/last icon
 
 def draw(s, c):
     if c.region.alignment == 'RIGHT':
@@ -394,19 +396,23 @@ def draw(s, c):
         s.layout.separator(factor=1)
         r = s.layout.box().row(align=True)  # frame around all ThunderTiel controls
 
-        def icons_row(enabled=True):
+        def icons_row(enabled=True, gap=True):
+            if gap:
+                r.separator(factor=GAP)
             row = r.row(align=True)
             row.scale_x = ICON_SCALE_X
             row.enabled = enabled
             return row
 
         ic = _icons.get("bird_on" if p.opacity_enabled else "bird_off") if _icons else None
-        b = icons_row()
+        r.separator(factor=EDGE)
+        b = icons_row(gap=False)
         if ic:
             b.prop(p, "opacity_enabled", text="", icon_value=ic.icon_id, emboss=False)
         else:
             b.prop(p, "opacity_enabled", text="", icon='GHOST_ENABLED' if p.opacity_enabled else 'GHOST_DISABLED', emboss=False)
         if p.expanded:
+            r.separator(factor=GAP)
             sub = r.row(align=True)
             sub.ui_units_x = 2.8   # opacity bar
             sub.enabled = not p.opacity_locked and p.opacity_enabled
@@ -417,6 +423,7 @@ def draw(s, c):
         a = icons_row()
         a.alert = not p.expanded and updater.has_update()  # hint while the red update icon is hidden
         a.prop(p, "expanded", text="", icon='TRIA_LEFT' if p.expanded else 'TRIA_RIGHT', emboss=False)
+        r.separator(factor=EDGE)
 
 class ThunderTielPreferences(bpy.types.AddonPreferences):
     # Kept only to undo the magenta theme background left by See View 0.1 (old name).
