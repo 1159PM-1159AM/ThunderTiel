@@ -1,0 +1,236 @@
+# ThunderTiel updater: checks a public Google Drive folder for newer releases
+# (same idea as Spider Tools) and installs them over the current add-on folder.
+#
+# How to publish a release: upload a zip named like "ThunderTiel_v1.2.0.zip"
+# (containing the ThunderTiel/ folder) to the Drive folder below.
+# Optional: a versions.json in the same folder, Spider Tools style:
+#   [{"filename": "ThunderTiel_v1.2.0", "file_id": "<drive id>", "version": "1.2.0"}, ...]
+
+import bpy, os, re, json, shutil, tempfile, threading, zipfile, html
+import urllib.request
+
+FOLDER_ID = "137bTzq-XxafA6-EEWFWcLlErdd6NpLxO"
+LIST_URL = "https://drive.google.com/embeddedfolderview?id=" + FOLDER_ID
+DOWNLOAD_URL = "https://drive.usercontent.google.com/download?id={}&export=download&confirm=t"
+NAME_RE = re.compile(r"thunder\s*tiel[ _\-]*v?(\d+(?:\.\d+)*)\.zip$", re.I)
+ADDON_DIR = os.path.dirname(os.path.abspath(__file__))
+
+# status: idle | checking | latest | available | downloading | installed | error
+state = {"status": "idle", "version": "", "file_id": "", "error": ""}
+
+
+def current_version():
+    from . import bl_info
+    return tuple(bl_info["version"])
+
+
+def vstr(v):
+    return ".".join(str(x) for x in v)
+
+
+def parse_ver(s):
+    try:
+        return tuple(int(x) for x in s.strip().lstrip("vV").split("."))
+    except ValueError:
+        return None
+
+
+def _get(url, timeout=15):
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 ThunderTiel-updater"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read()
+
+
+def _redraw():
+    try:
+        for w in bpy.context.window_manager.windows:
+            for a in w.screen.areas:
+                if a.type == 'TOPBAR':
+                    a.tag_redraw()
+    except Exception:
+        pass
+    return None
+
+
+def _set(**kw):
+    # called from worker threads: only touch plain data here, the poll timer redraws
+    state.update(kw)
+
+
+def _poll():
+    # main-thread timer: redraw the top bar until background work finishes
+    _redraw()
+    return 0.5 if state["status"] in ("checking", "downloading") else None
+
+
+def _start_poll():
+    if not bpy.app.timers.is_registered(_poll):
+        bpy.app.timers.register(_poll, first_interval=0.5)
+
+
+def _releases():
+    """Return [(version_tuple, file_id)] found in the Drive folder."""
+    page = _get(LIST_URL).decode("utf-8", "replace")
+    entries = re.findall(r'id="entry-([\w\-]+)".*?class="flip-entry-title">([^<]*)<', page, re.S)
+    out = []
+    for fid, title in entries:
+        title = html.unescape(title).strip()
+        if title.lower() == "versions.json":
+            try:
+                for e in json.loads(_get(DOWNLOAD_URL.format(fid)).decode("utf-8-sig")):
+                    v = parse_ver(str(e.get("version", "")))
+                    if v and e.get("file_id"):
+                        out.append((v, e["file_id"]))
+            except Exception as ex:
+                print("ThunderTiel: versions.json unreadable:", ex)
+            continue
+        m = NAME_RE.search(title)
+        if m:
+            v = parse_ver(m.group(1))
+            if v:
+                out.append((v, fid))
+    return out
+
+
+def _check_worker():
+    try:
+        rel = _releases()
+        best = max(rel, default=None)
+        if best and best[0] > current_version():
+            _set(status="available", version=vstr(best[0]), file_id=best[1], error="")
+        else:
+            _set(status="latest", version=vstr(current_version()), file_id="", error="")
+    except Exception as ex:
+        print("ThunderTiel: update check failed:", ex)
+        _set(status="error", error="Can't reach Google Drive")
+
+
+def check_async():
+    if state["status"] in ("checking", "downloading"):
+        return
+    state["status"] = "checking"
+    threading.Thread(target=_check_worker, daemon=True).start()
+    _start_poll()
+
+
+def _install_worker(file_id, version):
+    tmp = tempfile.mkdtemp(prefix="thundertiel_upd_")
+    try:
+        zpath = os.path.join(tmp, "update.zip")
+        with open(zpath, "wb") as f:
+            f.write(_get(DOWNLOAD_URL.format(file_id), timeout=120))
+        if not zipfile.is_zipfile(zpath):
+            raise RuntimeError("downloaded file is not a zip")
+        out = os.path.join(tmp, "x")
+        with zipfile.ZipFile(zpath) as z:
+            root = os.path.realpath(out)
+            for n in z.namelist():  # refuse paths that escape the folder
+                if not os.path.realpath(os.path.join(out, n)).startswith(root + os.sep):
+                    raise RuntimeError("bad path in zip: " + n)
+            z.extractall(out)
+        # the add-on root is the shallowest folder holding __init__.py
+        src = None
+        for d, _dirs, files in sorted(os.walk(out), key=lambda t: t[0].count(os.sep)):
+            if "__init__.py" in files and "__MACOSX" not in d:
+                src = d
+                break
+        if src is None:
+            raise RuntimeError("no __init__.py in zip")
+        shutil.copytree(src, ADDON_DIR, dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        _set(status="installed", version=version, error="")
+    except Exception as ex:
+        print("ThunderTiel: update failed:", ex)
+        _set(status="error", error="Update failed")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+# ---------------------------------------------------------------- UI
+
+class THUNDERTIEL_OT_update_install(bpy.types.Operator):
+    bl_idname = "thundertiel.update_install"
+    bl_label = "Update"
+    bl_description = "Download and install the latest ThunderTiel from Google Drive"
+
+    def execute(self, context):
+        if state["status"] != "available":
+            return {'CANCELLED'}
+        state["status"] = "downloading"
+        threading.Thread(target=_install_worker, args=(state["file_id"], state["version"]), daemon=True).start()
+        _start_poll()
+        return {'FINISHED'}
+
+
+class THUNDERTIEL_OT_update_check(bpy.types.Operator):
+    bl_idname = "thundertiel.update_check"
+    bl_label = "Check for Updates"
+    bl_description = "Check Google Drive for a newer ThunderTiel"
+
+    def execute(self, context):
+        check_async()
+        return {'FINISHED'}
+
+
+class THUNDERTIEL_PT_update(bpy.types.Panel):
+    bl_label = "ThunderTiel Update"
+    bl_space_type = 'TOPBAR'
+    bl_region_type = 'HEADER'
+    bl_ui_units_x = 8
+
+    def draw(self, context):
+        s = state["status"]
+        r = self.layout.row(align=True)
+        if s == "available":
+            r.label(text="v" + state["version"])
+            r.operator(THUNDERTIEL_OT_update_install.bl_idname, text="Update", icon='IMPORT')
+        elif s == "downloading":
+            r.label(text="Updating v" + state["version"] + "...", icon='TIME')
+        elif s == "installed":
+            r.label(text="Restart Blender", icon='CHECKMARK')
+        elif s == "checking":
+            r.label(text="Checking...", icon='TIME')
+        elif s == "error":
+            r.label(text=state["error"], icon='ERROR')
+            r.operator(THUNDERTIEL_OT_update_check.bl_idname, text="", icon='FILE_REFRESH')
+        else:
+            r.label(text="v" + vstr(current_version()) + " latest")
+            r.operator(THUNDERTIEL_OT_update_check.bl_idname, text="", icon='FILE_REFRESH')
+
+
+def has_update():
+    return state["status"] in ("available", "downloading", "installed")
+
+
+def draw_button(layout, icons):
+    """Update icon drawn after the lock icon; red when a new version exists."""
+    new = has_update()
+    ic = icons.get("update_new" if new else "update") if icons else None
+    sub = layout.row(align=True)
+    sub.emboss = 'NONE'
+    if ic:
+        sub.popover(THUNDERTIEL_PT_update.__name__, text="", icon_value=ic.icon_id)
+    else:
+        sub.alert = new
+        sub.popover(THUNDERTIEL_PT_update.__name__, text="", icon='IMPORT')
+
+
+classes = (THUNDERTIEL_OT_update_install, THUNDERTIEL_OT_update_check, THUNDERTIEL_PT_update)
+
+
+def _startup_check():
+    check_async()
+    return None
+
+
+def register():
+    for c in classes:
+        bpy.utils.register_class(c)
+    bpy.app.timers.register(_startup_check, first_interval=3.0, persistent=True)
+
+
+def unregister():
+    if bpy.app.timers.is_registered(_startup_check):
+        bpy.app.timers.unregister(_startup_check)
+    for c in reversed(classes):
+        bpy.utils.unregister_class(c)

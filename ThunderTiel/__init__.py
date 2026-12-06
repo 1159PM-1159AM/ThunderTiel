@@ -1,7 +1,7 @@
 bl_info = {
     "name": "ThunderTiel",
     "author": "1159PM",
-    "version": (1, 1, 0),
+    "version": (1, 2, 0),
     "blender": (5, 2, 0),
     "location": "Top Bar (right side)",
     "description": "See-through 3D Viewport with opacity slider (Windows only)",
@@ -9,6 +9,7 @@ bl_info = {
 }
 
 import bpy, sys, gpu
+from . import updater
 import numpy as np  # bundled with Blender
 from gpu_extras.batch import batch_for_shader
 
@@ -367,6 +368,7 @@ class ThunderTielProps(bpy.types.PropertyGroup):
     window_opacity: bpy.props.FloatProperty(name="Viewport Opacity", default=60, min=0, max=100, step=100, precision=0, subtype='PERCENTAGE', update=upd_opacity)
     opacity_enabled: bpy.props.BoolProperty(name="See-through Viewport", default=False, update=upd_enabled)
     opacity_locked: bpy.props.BoolProperty(name="Lock", default=False)
+    expanded: bpy.props.BoolProperty(name="Show ThunderTiel Controls", description="Show or hide the ThunderTiel controls", default=False)
     keep_models: bpy.props.BoolProperty(
         name="Keep Models Opaque",
         description="Only the empty background is see-through; models stay fully visible",
@@ -384,24 +386,44 @@ class THUNDERTIEL_OT_toggle(bpy.types.Operator):
         p.opacity_enabled = not p.opacity_enabled
         return {'FINISHED'}
 
+ICON_SCALE_X = 1.0   # icon button width (1 = Blender default)
+GAP = 0.25           # space between controls
+EDGE = 0.6           # space between the frame and the first/last icon
+
 def draw(s, c):
     if c.region.alignment == 'RIGHT':
         p = c.window_manager.thundertiel_props
-        r = s.layout.row(align=True)
-        r.separator(factor=1)
+        s.layout.separator(factor=1)
+        r = s.layout.box().row(align=True)  # frame around all ThunderTiel controls
+
+        def icons_row(enabled=True, gap=True):
+            if gap:
+                r.separator(factor=GAP)
+            row = r.row(align=True)
+            row.scale_x = ICON_SCALE_X
+            row.enabled = enabled
+            return row
+
         ic = _icons.get("bird_on" if p.opacity_enabled else "bird_off") if _icons else None
+        r.separator(factor=EDGE)
+        b = icons_row(gap=False)
         if ic:
-            r.prop(p, "opacity_enabled", text="", icon_value=ic.icon_id, emboss=False)
+            b.prop(p, "opacity_enabled", text="", icon_value=ic.icon_id, emboss=False)
         else:
-            r.prop(p, "opacity_enabled", text="", icon='GHOST_ENABLED' if p.opacity_enabled else 'GHOST_DISABLED', emboss=False)
-        sub = r.row(align=True)
-        sub.ui_units_x = 4.5
-        sub.enabled = not p.opacity_locked and p.opacity_enabled
-        sub.prop(p, "window_opacity", text="", slider=True)
-        m = r.row(align=True)
-        m.enabled = p.opacity_enabled
-        m.prop(p, "keep_models", text="", icon='MESH_CUBE' if p.keep_models else 'CUBE', emboss=False)
-        r.prop(p, "opacity_locked", text="", icon='LOCKED' if p.opacity_locked else 'UNLOCKED', emboss=False)
+            b.prop(p, "opacity_enabled", text="", icon='GHOST_ENABLED' if p.opacity_enabled else 'GHOST_DISABLED', emboss=False)
+        if p.expanded:
+            r.separator(factor=GAP)
+            sub = r.row(align=True)
+            sub.ui_units_x = 2.8   # opacity bar
+            sub.enabled = not p.opacity_locked and p.opacity_enabled
+            sub.prop(p, "window_opacity", text="", slider=True)
+            icons_row(p.opacity_enabled).prop(p, "keep_models", text="", icon='MESH_CUBE' if p.keep_models else 'CUBE', emboss=False)
+            icons_row().prop(p, "opacity_locked", text="", icon='LOCKED' if p.opacity_locked else 'UNLOCKED', emboss=False)
+            updater.draw_button(icons_row(), _icons)
+        a = icons_row()
+        a.alert = not p.expanded and updater.has_update()  # hint while the red update icon is hidden
+        a.prop(p, "expanded", text="", icon='TRIA_LEFT' if p.expanded else 'TRIA_RIGHT', emboss=False)
+        r.separator(factor=EDGE)
 
 class ThunderTielPreferences(bpy.types.AddonPreferences):
     # Kept only to undo the magenta theme background left by See View 0.1 (old name).
@@ -441,7 +463,7 @@ def load_icons():
     import os, bpy.utils.previews
     _icons = bpy.utils.previews.new()
     d = os.path.join(os.path.dirname(__file__), "icons")
-    for name in ("bird_on", "bird_off"):
+    for name in ("bird_on", "bird_off", "update", "update_new"):
         f = os.path.join(d, name + ".png")
         if os.path.exists(f):
             _icons.load(name, f, 'IMAGE')
@@ -457,6 +479,7 @@ def register():
     load_icons()
     for cls in classes:
         bpy.utils.register_class(cls)
+    updater.register()
     bpy.types.WindowManager.thundertiel_props = bpy.props.PointerProperty(type=ThunderTielProps)
     bpy.types.TOPBAR_HT_upper_bar.append(draw)
     undo_old_magenta_theme()
@@ -470,6 +493,7 @@ def unregister():
     free_icons()
     set_enabled(False)
     bpy.types.TOPBAR_HT_upper_bar.remove(draw)
+    updater.unregister()
     del bpy.types.WindowManager.thundertiel_props
     for cls in reversed(classes):
         bpy.utils.unregister_class(cls)
