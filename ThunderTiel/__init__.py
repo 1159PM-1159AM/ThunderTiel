@@ -386,6 +386,15 @@ class THUNDERTIEL_OT_toggle(bpy.types.Operator):
         p.opacity_enabled = not p.opacity_enabled
         return {'FINISHED'}
 
+class THUNDERTIEL_OT_toggle_keep_models(bpy.types.Operator):
+    bl_idname = "thundertiel.toggle_keep_models"
+    bl_label = "Toggle Keep Models Opaque"
+    bl_description = "Only the empty background is see-through; models stay fully visible"
+    def execute(self, context):
+        p = context.window_manager.thundertiel_props
+        p.keep_models = not p.keep_models
+        return {'FINISHED'}
+
 ICON_SCALE_X = 1.0   # icon button width (1 = Blender default)
 GAP = 0.25           # space between controls
 EDGE = 0.6           # space between the frame and the first/last icon
@@ -408,16 +417,16 @@ def draw(s, c):
         r.separator(factor=EDGE)
         b = icons_row(gap=False)
         if ic:
-            b.prop(p, "opacity_enabled", text="", icon_value=ic.icon_id, emboss=False)
+            b.operator(THUNDERTIEL_OT_toggle.bl_idname, text="", icon_value=ic.icon_id, emboss=False, depress=p.opacity_enabled)
         else:
-            b.prop(p, "opacity_enabled", text="", icon='GHOST_ENABLED' if p.opacity_enabled else 'GHOST_DISABLED', emboss=False)
+            b.operator(THUNDERTIEL_OT_toggle.bl_idname, text="", icon='GHOST_ENABLED' if p.opacity_enabled else 'GHOST_DISABLED', emboss=False, depress=p.opacity_enabled)
         if p.expanded:
             r.separator(factor=GAP)
             sub = r.row(align=True)
             sub.ui_units_x = 2.8   # opacity bar
             sub.enabled = not p.opacity_locked and p.opacity_enabled
             sub.prop(p, "window_opacity", text="", slider=True)
-            icons_row(p.opacity_enabled).prop(p, "keep_models", text="", icon='MESH_CUBE' if p.keep_models else 'CUBE', emboss=False)
+            icons_row(p.opacity_enabled).operator(THUNDERTIEL_OT_toggle_keep_models.bl_idname, text="", icon='MESH_CUBE' if p.keep_models else 'CUBE', emboss=False, depress=p.keep_models)
             icons_row().prop(p, "opacity_locked", text="", icon='LOCKED' if p.opacity_locked else 'UNLOCKED', emboss=False)
             updater.draw_button(icons_row(), _icons)
         a = icons_row()
@@ -454,7 +463,7 @@ def undo_old_magenta_theme():
         print("ThunderTiel: could not reset theme:", e)
 
 addon_keymaps = []
-classes = [ThunderTielProps, THUNDERTIEL_OT_toggle, ThunderTielPreferences]
+classes = [ThunderTielProps, THUNDERTIEL_OT_toggle, THUNDERTIEL_OT_toggle_keep_models, ThunderTielPreferences]
 
 _icons = None
 
