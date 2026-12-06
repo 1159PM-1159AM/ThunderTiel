@@ -1,7 +1,7 @@
 bl_info = {
     "name": "ThunderTiel",
     "author": "1159PM",
-    "version": (1, 1, 0),
+    "version": (1, 2, 0),
     "blender": (5, 2, 0),
     "location": "Top Bar (right side)",
     "description": "See-through 3D Viewport with opacity slider (Windows only)",
@@ -9,6 +9,7 @@ bl_info = {
 }
 
 import bpy, sys, gpu
+from . import updater
 import numpy as np  # bundled with Blender
 from gpu_extras.batch import batch_for_shader
 
@@ -389,6 +390,7 @@ def draw(s, c):
         p = c.window_manager.thundertiel_props
         r = s.layout.row(align=True)
         r.separator(factor=1)
+        updater.draw_button(r, _icons)
         ic = _icons.get("bird_on" if p.opacity_enabled else "bird_off") if _icons else None
         if ic:
             r.prop(p, "opacity_enabled", text="", icon_value=ic.icon_id, emboss=False)
@@ -441,7 +443,7 @@ def load_icons():
     import os, bpy.utils.previews
     _icons = bpy.utils.previews.new()
     d = os.path.join(os.path.dirname(__file__), "icons")
-    for name in ("bird_on", "bird_off"):
+    for name in ("bird_on", "bird_off", "update", "update_new"):
         f = os.path.join(d, name + ".png")
         if os.path.exists(f):
             _icons.load(name, f, 'IMAGE')
@@ -457,6 +459,7 @@ def register():
     load_icons()
     for cls in classes:
         bpy.utils.register_class(cls)
+    updater.register()
     bpy.types.WindowManager.thundertiel_props = bpy.props.PointerProperty(type=ThunderTielProps)
     bpy.types.TOPBAR_HT_upper_bar.append(draw)
     undo_old_magenta_theme()
@@ -470,6 +473,7 @@ def unregister():
     free_icons()
     set_enabled(False)
     bpy.types.TOPBAR_HT_upper_bar.remove(draw)
+    updater.unregister()
     del bpy.types.WindowManager.thundertiel_props
     for cls in reversed(classes):
         bpy.utils.unregister_class(cls)
