@@ -1,22 +1,25 @@
-# ThunderTiel updater: checks the public GitHub repo for a newer version tag
+# ThunderTiel updater: checks the public GitHub repo for a newer release
 # and installs it over the current add-on folder.
 #
-# How to publish a release: raise "version" in bl_info, commit, then push a tag
-# named like "v1.3.0" (e.g. `git tag v1.3.0 && git push origin v1.3.0`, or create
-# a Release with that tag on GitHub). The tag's source zip is downloaded and the
-# ThunderTiel/ folder inside it is copied over this add-on.
+# How to publish a release: raise "version" in bl_info, push to main, then create
+# a GitHub Release with a tag like "v1.3.0" (or push that tag). The workflow in
+# .github/workflows/release.yml attaches ThunderTiel_v1.3.0.zip, whose only top
+# folder is ThunderTiel/ - the same zip works for Blender's "Install from Disk".
+# The updater downloads that asset; without one it falls back to the tag's source zip.
 
 import bpy, os, re, json, shutil, tempfile, threading, time, zipfile
 import urllib.request
 
 REPO = "1159PM-1159AM/ThunderTiel"
-TAGS_URL = "https://api.github.com/repos/" + REPO + "/tags?per_page=100"
+API = "https://api.github.com/repos/" + REPO
+RELEASES_URL = API + "/releases?per_page=100"
+TAGS_URL = API + "/tags?per_page=100"
 DOWNLOAD_URL = "https://codeload.github.com/" + REPO + "/zip/refs/tags/{}"
 ADDON_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # status: idle | latest | available | downloading | installed | error
 # "checking" is separate so the last result stays on screen while a re-check runs.
-state = {"status": "idle", "version": "", "tag": "", "error": "", "checking": False}
+state = {"status": "idle", "version": "", "url": "", "error": "", "checking": False}
 
 REFRESH_GAP = 0.5     # popover not drawn for this long = it was closed, so the next draw is a fresh open
 REFRESH_MIN = 5.0     # never ask GitHub more often than this (unauthenticated limit: 60 an hour)
@@ -74,13 +77,26 @@ def _start_poll():
 
 
 def _releases():
-    """Return [(version_tuple, tag_name)] for every version tag on GitHub."""
+    """Return [(version_tuple, zip_url)] for every published release on GitHub.
+    Uses the release's attached .zip asset; falls back to the tag's source zip.
+    With no releases at all, plain version tags are used."""
     out = []
+    for r in json.loads(_get(RELEASES_URL).decode("utf-8")):
+        if r.get("draft") or r.get("prerelease"):
+            continue
+        tag = r.get("tag_name", "")
+        v = parse_ver(tag)
+        if not v:
+            continue
+        assets = [a["browser_download_url"] for a in r.get("assets", [])
+                  if a.get("name", "").lower().endswith(".zip")]
+        out.append((v, assets[0] if assets else DOWNLOAD_URL.format(tag)))
+    if out:
+        return out
     for t in json.loads(_get(TAGS_URL).decode("utf-8")):
-        name = t.get("name", "")
-        v = parse_ver(name)
+        v = parse_ver(t.get("name", ""))
         if v:
-            out.append((v, name))
+            out.append((v, DOWNLOAD_URL.format(t["name"])))
     return out
 
 
@@ -89,9 +105,9 @@ def _check_worker():
         rel = _releases()
         best = max(rel, default=None)
         if best and best[0] > current_version():
-            _set(status="available", version=vstr(best[0]), tag=best[1], error="", checking=False)
+            _set(status="available", version=vstr(best[0]), url=best[1], error="", checking=False)
         else:
-            _set(status="latest", version=vstr(current_version()), tag="", error="", checking=False)
+            _set(status="latest", version=vstr(current_version()), url="", error="", checking=False)
     except Exception as ex:
         print("ThunderTiel: update check failed:", ex)
         _set(status="error", error="Can't reach GitHub", checking=False)
@@ -107,12 +123,12 @@ def check_async():
     _start_poll()
 
 
-def _install_worker(tag, version):
+def _install_worker(url, version):
     tmp = tempfile.mkdtemp(prefix="thundertiel_upd_")
     try:
         zpath = os.path.join(tmp, "update.zip")
         with open(zpath, "wb") as f:
-            f.write(_get(DOWNLOAD_URL.format(tag), timeout=120))
+            f.write(_get(url, timeout=120))
         if not zipfile.is_zipfile(zpath):
             raise RuntimeError("downloaded file is not a zip")
         out = os.path.join(tmp, "x")
@@ -151,7 +167,7 @@ class THUNDERTIEL_OT_update_install(bpy.types.Operator):
         if state["status"] != "available":
             return {'CANCELLED'}
         state["status"] = "downloading"
-        threading.Thread(target=_install_worker, args=(state["tag"], state["version"]), daemon=True).start()
+        threading.Thread(target=_install_worker, args=(state["url"], state["version"]), daemon=True).start()
         _start_poll()
         return {'FINISHED'}
 

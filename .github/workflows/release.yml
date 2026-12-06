@@ -1,0 +1,36 @@
+# Builds ThunderTiel_<tag>.zip (only top-level entry: ThunderTiel/) and attaches it
+# to the GitHub Release for that tag. Runs when a Release is published or a v* tag is pushed.
+name: Release zip
+
+on:
+  release:
+    types: [published]
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref_name }}
+
+jobs:
+  zip:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build zip
+        run: |
+          TAG="${{ github.event.release.tag_name || github.ref_name }}"
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+          zip -r "ThunderTiel_${TAG}.zip" ThunderTiel -x '*/__pycache__/*' '*.pyc'
+          unzip -l "ThunderTiel_${TAG}.zip"
+      - name: Attach to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "ThunderTiel_${TAG}.zip" --clobber
+          else
+            gh release create "$TAG" "ThunderTiel_${TAG}.zip" --title "$TAG" --generate-notes
+          fi
