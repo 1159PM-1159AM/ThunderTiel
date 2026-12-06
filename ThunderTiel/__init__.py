@@ -4,7 +4,7 @@ bl_info = {
     "version": (1, 0, 0),
     "blender": (5, 2, 0),
     "location": "Top Bar (right side)",
-    "description": "See-through 3D Viewport with opacity slider (Windows only)",
+    "description": "See-through 3D Viewport and Image Editor with opacity slider (Windows only)",
     "category": "3D View"
 }
 
@@ -44,6 +44,9 @@ if SUPPORTED:
         (g32.DeleteDC, wt.BOOL, [P]),
         (g32.BitBlt, wt.BOOL, [P] + [ctypes.c_int] * 4 + [P, ctypes.c_int, ctypes.c_int, wt.DWORD]),
         (g32.GetDIBits, ctypes.c_int, [P, P, wt.UINT, wt.UINT, P, P, wt.UINT]),
+        (u32.GetWindowThreadProcessId, wt.DWORD, [P, ctypes.POINTER(wt.DWORD)]),
+        (u32.GetClassNameW, ctypes.c_int, [P, wt.LPWSTR, ctypes.c_int]),
+        (u32.IsWindowVisible, wt.BOOL, [P]),
     ]:
         fn.restype, fn.argtypes = res, args
 
@@ -63,6 +66,42 @@ if SUPPORTED:
 
     GWL_EXSTYLE, WS_EX_LAYERED, LWA_ALPHA = -20, 0x80000, 0x2
 
+    _EnumProc = ctypes.WINFUNCTYPE(wt.BOOL, P, P)
+    u32.EnumWindows.restype, u32.EnumWindows.argtypes = wt.BOOL, [_EnumProc, P]
+
+    def blender_hwnds():
+        """All visible top-level Blender windows of this process: the main window
+        and floating ones (e.g. an Image Editor opened in a new window)."""
+        pid, found, buf = ctypes.windll.kernel32.GetCurrentProcessId(), [], ctypes.create_unicode_buffer(64)
+        def cb(hwnd, _):
+            owner = wt.DWORD()
+            u32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+            if owner.value == pid and u32.IsWindowVisible(hwnd):
+                u32.GetClassNameW(hwnd, buf, 64)
+                if buf.value == "GHOST_WindowClass":
+                    found.append(hwnd)
+            return True
+        u32.EnumWindows(_EnumProc(cb), None)
+        return found
+
+    def match_hwnds(windows, hwnds):
+        """Blender window -> HWND, matched by client size (Blender sizes are in
+        screen pixels on Windows), ties broken by horizontal position."""
+        info = {}
+        for h in hwnds:
+            x, y, ch = window_client_info(h)
+            rc = wt.RECT()
+            u32.GetClientRect(h, ctypes.byref(rc))
+            info[h] = (x, rc.right - rc.left, ch)
+        out, free = {}, set(hwnds)
+        for w in windows:
+            best = min(free, default=None, key=lambda h: (
+                abs(info[h][1] - w.width) + abs(info[h][2] - w.height), abs(info[h][0] - w.x)))
+            if best is not None:
+                out[w.as_pointer()] = best
+                free.discard(best)
+        return out
+
     def set_not_occluding(hwnd, on):
         """Browsers (Chrome/Edge) stop drawing, and video goes black, when a window
         covers them completely, e.g. a maximised Blender. They ignore windows that
@@ -71,13 +110,16 @@ if SUPPORTED:
         if not (hwnd and u32.IsWindow(hwnd)):
             return
         s = u32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+        had = _state.setdefault("had_layered", {})
         if on:
-            _state["had_layered"] = bool(s & WS_EX_LAYERED)
+            if hwnd in had:
+                return
+            had[hwnd] = bool(s & WS_EX_LAYERED)
             u32.SetWindowLongW(hwnd, GWL_EXSTYLE, s | WS_EX_LAYERED)
             u32.SetLayeredWindowAttributes(hwnd, 0, 254, LWA_ALPHA)
         else:
             u32.SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA)
-            if not _state.get("had_layered"):
+            if not had.pop(hwnd, False):
                 u32.SetWindowLongW(hwnd, GWL_EXSTYLE, s & ~WS_EX_LAYERED)
 
     def window_client_info(hwnd):
@@ -126,6 +168,11 @@ else:
 import threading
 
 _state = {"hwnd": None, "handler": None, "timer_on": False,
+          "image_handler": None,
+          "areas_off": set(),  # area ptrs the user turned see-through off for (header bird button)
+          "excluded": set(),  # every Blender window hidden from capture (main + floating)
+          "win_hwnds": {},    # Blender window ptr -> HWND
+          "win_keys": None,   # window ptrs win_hwnds was built for
           "rects": {},      # region ptr -> (sx, sy, w, h) screen rect, written by main thread
           "frames": {},     # region ptr -> [float32 array, serial], written by capture thread
           "uploaded": {},   # region ptr -> (serial, GPUTexture), main thread only
@@ -204,16 +251,18 @@ def get_shader():
     if _shader is None:
         iface = gpu.types.GPUStageInterfaceInfo("thundertiel_iface")
         iface.smooth('VEC2', "uv")
+        iface.smooth('VEC2', "rp")   # 0..1 across the region, bottom-up
         info = gpu.types.GPUShaderCreateInfo()
         info.push_constant('FLOAT', "depth")
         info.push_constant('FLOAT', "alpha")
+        info.push_constant('VEC4', "hole")   # region 0..1 rect left opaque (the image in the Image Editor)
         info.sampler(0, 'FLOAT_2D', "image")
         info.vertex_in(0, 'VEC2', "pos")
         info.vertex_in(1, 'VEC2', "texCoord")
         info.vertex_out(iface)
         info.fragment_out(0, 'VEC4', "FragColor")
         info.vertex_source(
-            "void main() { uv = texCoord;"
+            "void main() { uv = texCoord; rp = pos * 0.5 + 0.5;"
             " gl_Position = vec4(pos, depth, 1.0); }")
         info.fragment_source(
             # The viewport framebuffer is linear and gets sRGB-encoded on display,
@@ -221,7 +270,9 @@ def get_shader():
             # is encoded twice and looks washed out.
             "vec3 srgb_to_linear(vec3 c) {"
             " return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c)); }"
-            "void main() { vec4 c = texture(image, uv) * (1.0 / 255.0);"
+            "void main() {"
+            " if (all(greaterThan(rp, hole.xy)) && all(lessThan(rp, hole.zw))) discard;"
+            " vec4 c = texture(image, uv) * (1.0 / 255.0);"
             " FragColor = vec4(srgb_to_linear(c.bgr), alpha); }")
         _shader = gpu.shader.create_from_info(info)
     return _shader
@@ -232,6 +283,9 @@ def draw_backdrop():
     if not p.opacity_enabled or p.window_opacity >= 100:
         return
     r = bpy.context.region
+    if bpy.context.area.as_pointer() in _state["areas_off"]:
+        return
+    is_image = bpy.context.area.type == 'IMAGE_EDITOR'
     key = r.as_pointer()
     with _state["lock"]:
         f = _state["frames"].get(key)
@@ -258,9 +312,21 @@ def draw_backdrop():
         indices=((0, 1, 2), (0, 2, 3)))
     gpu.state.blend_set('ALPHA')
     gpu.state.depth_mask_set(False)
-    gpu.state.depth_test_set('LESS' if p.keep_models else 'NONE')
+    hole = (2.0, 2.0, -1.0, -1.0)   # empty: nothing kept opaque
+    if is_image:
+        # No depth buffer here, so "Keep Models" keeps the image (or the empty
+        # UV grid) opaque instead: the 0..1 view square is the image.
+        if p.keep_models and r.width > 0 and r.height > 0:
+            v2d = r.view2d
+            x0, y0 = v2d.view_to_region(0.0, 0.0, clip=False)
+            x1, y1 = v2d.view_to_region(1.0, 1.0, clip=False)
+            hole = (x0 / r.width, y0 / r.height, x1 / r.width, y1 / r.height)
+        gpu.state.depth_test_set('NONE')
+    else:
+        gpu.state.depth_test_set('LESS' if p.keep_models else 'NONE')
     sh.bind()
     sh.uniform_float("depth", 0.999999)   # just in front of the cleared far plane
+    sh.uniform_float("hole", hole)
     sh.uniform_float("alpha", 1.0 - p.window_opacity / 100)
     sh.uniform_sampler("image", tex)
     batch.draw(sh)
@@ -277,17 +343,21 @@ def redraw_tick():
         _state["timer_on"] = False
         return None
     try:
-        cx, cy, ch = window_client_info(hwnd)
+        refresh_windows(wm)
         rects, areas = {}, {}
-        win = wm.windows[0]  # main window = the one excluded from capture
-        for area in win.screen.areas:
-            if area.type != 'VIEW_3D':
+        for win in wm.windows:
+            whwnd = _state["win_hwnds"].get(win.as_pointer())
+            if not whwnd:
                 continue
-            for r in area.regions:
-                if r.type == 'WINDOW' and r.width > 1 and r.height > 1:
-                    key = r.as_pointer()
-                    rects[key] = (cx + r.x, cy + ch - (r.y + r.height), r.width, r.height)
-                    areas[key] = area
+            cx, cy, ch = window_client_info(whwnd)
+            for area in win.screen.areas:
+                if area.type not in AREA_TYPES or area.as_pointer() in _state["areas_off"]:
+                    continue
+                for r in area.regions:
+                    if r.type == 'WINDOW' and r.width > 1 and r.height > 1:
+                        key = r.as_pointer()
+                        rects[key] = (cx + r.x, cy + ch - (r.y + r.height), r.width, r.height)
+                        areas[key] = area
         with _state["lock"]:
             _state["rects"] = rects
             for k in list(_state["frames"]):
@@ -310,19 +380,49 @@ def redraw_tick():
 
 # ================================================================ on / off
 
+AREA_TYPES = {'VIEW_3D', 'IMAGE_EDITOR'}
+
+
+def refresh_windows(wm):
+    """Find the HWND of every Blender window and hide each one from capture.
+    Redone only when a window is opened or closed (e.g. a floating Image Editor)."""
+    keys = tuple(w.as_pointer() for w in wm.windows)
+    if keys == _state["win_keys"]:
+        return
+    _state["win_keys"] = keys
+    hwnds = blender_hwnds() or [h for h in (_state["hwnd"],) if h]
+    _state["win_hwnds"] = match_hwnds(wm.windows, hwnds)
+    main = _state["win_hwnds"].get(keys[0]) if keys else None
+    if main:
+        _state["hwnd"] = main   # its monitor is the one captured
+    for h in hwnds:
+        if h not in _state["excluded"] and set_capture_excluded(h, True):
+            _state["excluded"].add(h)
+            set_not_occluding(h, True)
+    _state["excluded"] = {h for h in _state["excluded"] if u32.IsWindow(h)}
+
+
+def tag_redraw_all(wm):
+    for w in wm.windows:
+        for a in w.screen.areas:
+            if a.type in AREA_TYPES:
+                a.tag_redraw()
+
 def set_enabled(on):
     if not SUPPORTED:
         return
     if on:
-        hwnd = _state["hwnd"] or u32.GetActiveWindow()
-        _state["hwnd"] = hwnd
-        if not set_capture_excluded(hwnd, True):
+        _state["hwnd"] = _state["hwnd"] or u32.GetActiveWindow()
+        _state["win_keys"] = None
+        refresh_windows(bpy.context.window_manager)
+        if not _state["excluded"]:
             # Without the exclusion the capture would show Blender itself.
             print("ThunderTiel: SetWindowDisplayAffinity failed (needs Windows 10 2004 or newer)")
             return
-        set_not_occluding(hwnd, True)
         if _state["handler"] is None:
             _state["handler"] = bpy.types.SpaceView3D.draw_handler_add(draw_backdrop, (), 'WINDOW', 'POST_VIEW')
+        if _state["image_handler"] is None:
+            _state["image_handler"] = bpy.types.SpaceImageEditor.draw_handler_add(draw_backdrop, (), 'WINDOW', 'POST_VIEW')
         if _state["thread"] is None:
             stop = threading.Event()
             t = threading.Thread(target=capture_loop, args=(stop,), daemon=True, name="ThunderTielCapture")
@@ -331,9 +431,11 @@ def set_enabled(on):
         if not bpy.app.timers.is_registered(redraw_tick):
             bpy.app.timers.register(redraw_tick, first_interval=0.0)
     else:
-        set_capture_excluded(_state["hwnd"], False)
-        if SUPPORTED:
-            set_not_occluding(_state["hwnd"], False)
+        for h in _state["excluded"]:
+            set_capture_excluded(h, False)
+            set_not_occluding(h, False)
+        _state["excluded"] = set()
+        _state["win_hwnds"], _state["win_keys"] = {}, None
         if bpy.app.timers.is_registered(redraw_tick):
             bpy.app.timers.unregister(redraw_tick)
         if _state["thread"] is not None:
@@ -343,20 +445,17 @@ def set_enabled(on):
         if _state["handler"] is not None:
             bpy.types.SpaceView3D.draw_handler_remove(_state["handler"], 'WINDOW')
             _state["handler"] = None
+        if _state["image_handler"] is not None:
+            bpy.types.SpaceImageEditor.draw_handler_remove(_state["image_handler"], 'WINDOW')
+            _state["image_handler"] = None
         with _state["lock"]:
             _state["frames"].clear()
             _state["rects"] = {}
         _state["uploaded"].clear()
-    for w in bpy.context.window_manager.windows:
-        for a in w.screen.areas:
-            if a.type == 'VIEW_3D':
-                a.tag_redraw()
+    tag_redraw_all(bpy.context.window_manager)
 
 def upd_opacity(s, c):
-    for w in c.window_manager.windows:
-        for a in w.screen.areas:
-            if a.type == 'VIEW_3D':
-                a.tag_redraw()
+    tag_redraw_all(c.window_manager)
 
 def upd_enabled(s, c):
     set_enabled(s.opacity_enabled)
@@ -371,13 +470,13 @@ class ThunderTielProps(bpy.types.PropertyGroup):
     expanded: bpy.props.BoolProperty(name="Show ThunderTiel Controls", description="Show or hide the ThunderTiel controls", default=False)
     keep_models: bpy.props.BoolProperty(
         name="Keep Models Opaque",
-        description="Only the empty background is see-through; models stay fully visible",
+        description="Only the empty background is see-through; models (and the image in the Image Editor) stay fully visible",
         default=True, update=upd_opacity)
 
 class THUNDERTIEL_OT_toggle(bpy.types.Operator):
     bl_idname = "thundertiel.toggle"
     bl_label = "Toggle See-through Viewport"
-    bl_description = "Toggle see-through 3D Viewport on/off"
+    bl_description = "Toggle see-through 3D Viewport and Image Editor on/off"
     def execute(self, context):
         if not SUPPORTED:
             self.report({'WARNING'}, "ThunderTiel works on Windows only")
@@ -394,6 +493,35 @@ class THUNDERTIEL_OT_toggle_keep_models(bpy.types.Operator):
         p = context.window_manager.thundertiel_props
         p.keep_models = not p.keep_models
         return {'FINISHED'}
+
+class THUNDERTIEL_OT_toggle_area(bpy.types.Operator):
+    bl_idname = "wm.thundertiel_toggle_area"
+    bl_label = "Toggle See-through in This Area"
+    bl_description = "Turn see-through on or off for this area only"
+
+    @classmethod
+    def poll(cls, context):
+        return context.area is not None and context.area.type in AREA_TYPES
+
+    def execute(self, context):
+        k = context.area.as_pointer()
+        off = _state["areas_off"]
+        if k in off:
+            off.discard(k)
+        else:
+            off.add(k)
+        context.area.tag_redraw()
+        return {'FINISHED'}
+
+def draw_area_button(s, c):
+    """Bird button in each 3D Viewport / Image Editor header, shown while ThunderTiel is on."""
+    p = c.window_manager.thundertiel_props
+    if not p.opacity_enabled or c.area is None:
+        return
+    on = c.area.as_pointer() not in _state["areas_off"]
+    ic = _icons.get("bird_on" if on else "bird_off") if _icons else None
+    kw = {"icon_value": ic.icon_id} if ic else {"icon": 'GHOST_ENABLED' if on else 'GHOST_DISABLED'}
+    s.layout.operator(THUNDERTIEL_OT_toggle_area.bl_idname, text="", emboss=False, depress=on, **kw)
 
 ICON_SCALE_X = 1.0   # icon button width (1 = Blender default)
 GAP = 0.25           # space between controls
@@ -463,7 +591,7 @@ def undo_old_magenta_theme():
         print("ThunderTiel: could not reset theme:", e)
 
 addon_keymaps = []
-classes = [ThunderTielProps, THUNDERTIEL_OT_toggle, THUNDERTIEL_OT_toggle_keep_models, ThunderTielPreferences]
+classes = [ThunderTielProps, THUNDERTIEL_OT_toggle, THUNDERTIEL_OT_toggle_keep_models, THUNDERTIEL_OT_toggle_area, ThunderTielPreferences]
 
 _icons = None
 
@@ -491,6 +619,8 @@ def register():
     updater.register()
     bpy.types.WindowManager.thundertiel_props = bpy.props.PointerProperty(type=ThunderTielProps)
     bpy.types.TOPBAR_HT_upper_bar.append(draw)
+    bpy.types.VIEW3D_HT_header.append(draw_area_button)
+    bpy.types.IMAGE_HT_header.append(draw_area_button)
     undo_old_magenta_theme()
     kc = bpy.context.window_manager.keyconfigs.addon
     if kc:
@@ -502,6 +632,8 @@ def unregister():
     free_icons()
     set_enabled(False)
     bpy.types.TOPBAR_HT_upper_bar.remove(draw)
+    bpy.types.VIEW3D_HT_header.remove(draw_area_button)
+    bpy.types.IMAGE_HT_header.remove(draw_area_button)
     updater.unregister()
     del bpy.types.WindowManager.thundertiel_props
     for cls in reversed(classes):
