@@ -1,6 +1,6 @@
 bl_info = {
     "name": "ThunderTiel",
-    "author": "Spider1642",
+    "author": "1159PM",
     "version": (1, 0, 0),
     "blender": (5, 2, 0),
     "location": "Top Bar (right side)",
