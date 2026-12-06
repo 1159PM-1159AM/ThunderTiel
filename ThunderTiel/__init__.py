@@ -177,6 +177,8 @@ def start_snap_hook():
     stop_snap_hook()
     p = _addon_prefs()
     if not SUPPORTED or p is None or not p.snap_enabled or _state["thread"] is None:
+        print("ThunderTiel: screenshot hotkey off (prefs found: %s, allowed: %s)"
+              % (p is not None, getattr(p, "snap_enabled", None)))
         return
     from . import snapkey
     h = snapkey.SnapHook(p.snap_hotkey, _snap_begin, _snap_end)
