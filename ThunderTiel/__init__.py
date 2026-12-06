@@ -387,7 +387,7 @@ class THUNDERTIEL_OT_toggle(bpy.types.Operator):
         return {'FINISHED'}
 
 class THUNDERTIEL_OT_toggle_keep_models(bpy.types.Operator):
-    bl_idname = "thundertiel.toggle_keep_models"
+    bl_idname = "wm.thundertiel_toggle_keep_models"  # "wm." prefix: Blender puts shortcuts for WM_OT_* in the Window keymap, so "Assign Shortcut..." works
     bl_label = "Toggle Keep Models Opaque"
     bl_description = "Only the empty background is see-through; models stay fully visible"
     def execute(self, context):
