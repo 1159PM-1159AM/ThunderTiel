@@ -408,7 +408,7 @@ def draw(s, c):
             updater.draw_button(r, _icons)
         a = r.row(align=True)
         a.alert = not p.expanded and updater.has_update()  # hint while the red update icon is hidden
-        a.prop(p, "expanded", text="", icon='LEFTARROW_THIN' if p.expanded else 'RIGHTARROW_THIN', emboss=False)
+        a.prop(p, "expanded", text="", icon='TRIA_LEFT' if p.expanded else 'TRIA_RIGHT', emboss=False)
 
 class ThunderTielPreferences(bpy.types.AddonPreferences):
     # Kept only to undo the magenta theme background left by See View 0.1 (old name).
