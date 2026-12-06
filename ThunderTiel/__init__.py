@@ -386,27 +386,35 @@ class THUNDERTIEL_OT_toggle(bpy.types.Operator):
         p.opacity_enabled = not p.opacity_enabled
         return {'FINISHED'}
 
+ICON_SCALE_X = 0.8   # < 1 packs the icon buttons closer together
+
 def draw(s, c):
     if c.region.alignment == 'RIGHT':
         p = c.window_manager.thundertiel_props
-        r = s.layout.row(align=True)
-        r.separator(factor=1)
+        s.layout.separator(factor=1)
+        r = s.layout.box().row(align=True)  # frame around all ThunderTiel controls
+
+        def icons_row(enabled=True):
+            row = r.row(align=True)
+            row.scale_x = ICON_SCALE_X
+            row.enabled = enabled
+            return row
+
         ic = _icons.get("bird_on" if p.opacity_enabled else "bird_off") if _icons else None
+        b = icons_row()
         if ic:
-            r.prop(p, "opacity_enabled", text="", icon_value=ic.icon_id, emboss=False)
+            b.prop(p, "opacity_enabled", text="", icon_value=ic.icon_id, emboss=False)
         else:
-            r.prop(p, "opacity_enabled", text="", icon='GHOST_ENABLED' if p.opacity_enabled else 'GHOST_DISABLED', emboss=False)
+            b.prop(p, "opacity_enabled", text="", icon='GHOST_ENABLED' if p.opacity_enabled else 'GHOST_DISABLED', emboss=False)
         if p.expanded:
             sub = r.row(align=True)
-            sub.ui_units_x = 2.25
+            sub.ui_units_x = 2.8   # opacity bar
             sub.enabled = not p.opacity_locked and p.opacity_enabled
             sub.prop(p, "window_opacity", text="", slider=True)
-            m = r.row(align=True)
-            m.enabled = p.opacity_enabled
-            m.prop(p, "keep_models", text="", icon='MESH_CUBE' if p.keep_models else 'CUBE', emboss=False)
-            r.prop(p, "opacity_locked", text="", icon='LOCKED' if p.opacity_locked else 'UNLOCKED', emboss=False)
-            updater.draw_button(r, _icons)
-        a = r.row(align=True)
+            icons_row(p.opacity_enabled).prop(p, "keep_models", text="", icon='MESH_CUBE' if p.keep_models else 'CUBE', emboss=False)
+            icons_row().prop(p, "opacity_locked", text="", icon='LOCKED' if p.opacity_locked else 'UNLOCKED', emboss=False)
+            updater.draw_button(icons_row(), _icons)
+        a = icons_row()
         a.alert = not p.expanded and updater.has_update()  # hint while the red update icon is hidden
         a.prop(p, "expanded", text="", icon='TRIA_LEFT' if p.expanded else 'TRIA_RIGHT', emboss=False)
 
