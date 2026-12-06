@@ -34,6 +34,7 @@ if SUPPORTED:
         (u32.GetClientRect, wt.BOOL, [P, ctypes.POINTER(wt.RECT)]),
         (u32.SetWindowDisplayAffinity, wt.BOOL, [P, wt.DWORD]),
         (u32.GetWindowDisplayAffinity, wt.BOOL, [P, ctypes.POINTER(wt.DWORD)]),
+        (u32.RedrawWindow, wt.BOOL, [P, P, P, wt.UINT]),
         (u32.IsWindow, wt.BOOL, [P]),
         (u32.GetWindowLongW, wt.LONG, [P, ctypes.c_int]),
         (u32.SetWindowLongW, wt.LONG, [P, ctypes.c_int, wt.LONG]),
@@ -171,6 +172,16 @@ def _apply_snap_request():
     cur = wt.DWORD(99)
     u32.GetWindowDisplayAffinity(_state["hwnd"], ctypes.byref(cur))
     print("ThunderTiel: screenshot: Blender %s (affinity now 0x%x)" % ("capturable" if want else "hidden again", cur.value))
+    if want:
+        # When Blender is the front window, Windows keeps showing the old (excluded) image until
+        # Blender draws a new frame: force a full repaint so the screenshot sees it.
+        u32.RedrawWindow(_state["hwnd"], None, None, 0x1 | 0x80 | 0x100 | 0x400)  # INVALIDATE|ALLCHILDREN|UPDATENOW|FRAME
+        try:
+            for w in bpy.context.window_manager.windows:
+                for ar in w.screen.areas:
+                    ar.tag_redraw()
+        except Exception:
+            pass
     _snap_applied.set()
 
 def _addon_prefs():
