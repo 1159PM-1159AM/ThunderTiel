@@ -132,83 +132,61 @@ _state = {"hwnd": None, "handler": None, "timer_on": False,
           "frames": {},     # region ptr -> [float32 array, serial], written by capture thread
           "uploaded": {},   # region ptr -> (serial, GPUTexture), main thread only
           "thread": None, "stop": None, "lock": threading.Lock(),
-          "frozen": False,  # backdrop held still while a screenshot tool captures Blender
-          "snap": None}     # snapkey.SnapHook while ThunderTiel is on
+          "frozen": False}  # backdrop held still while a screenshot tool captures Blender
 
 
-# ---- let screenshot tools capture Blender (see snapkey.py)
+# ---- let screenshot tools capture Blender
+#
+# Snipaste & co. grab their hotkey (F1) system-wide before Blender sees it, so inside Blender
+# the user presses ThunderTiel's own shortcut (default Ctrl+F1, a normal Blender keymap item).
+# On Blender's main thread it freezes the backdrop, makes Blender capturable, then sends the
+# screenshot tool's hotkey with SendInput, and hides Blender from capture again afterwards.
+# (A system-wide keyboard hook in Python was tried: Blender holds Python's lock while busy,
+# so Windows gave up on the hook and the tool fired before Blender became capturable.)
 
-# The window's capture setting is changed on Blender's main thread (in redraw_tick),
-# because SetWindowDisplayAffinity can refuse calls from other threads.
-_snap_applied = threading.Event()
+SNAP_FREEZE = 0.05    # let the capture thread finish the frame it is grabbing
+SNAP_SHOW = 0.15      # let Windows show Blender as capturable before the tool grabs
+SNAP_RESTORE = 1.5    # then hide Blender from capture again
 
-def _request_capturable(on):
-    _snap_applied.clear()
-    _state["want_capturable"] = on
-    if not _snap_applied.wait(0.5):
-        print("ThunderTiel: screenshot: Blender did not apply the capture change in time")
-
-def _snap_begin(wait):
-    import time
-    print("ThunderTiel: screenshot hotkey pressed, letting the screenshot tool see Blender")
-    _state["frozen"] = True
-    time.sleep(wait)
-    _request_capturable(True)
-
-def _snap_end():
-    if _state["thread"] is not None:   # still on: hide from capture again, resume live backdrop
-        _request_capturable(False)
-    _state["frozen"] = False
-
-def _apply_snap_request():
-    """Main thread, from redraw_tick."""
-    want = _state.get("want_capturable")
-    if want is None:
+def _snap_affinity(capturable):
+    hwnd = _state["hwnd"]
+    if not (hwnd and u32.IsWindow(hwnd)):
         return
-    _state["want_capturable"] = None
-    ok = u32.SetWindowDisplayAffinity(_state["hwnd"], WDA_NONE if want else WDA_EXCLUDEFROMCAPTURE)
-    if not ok:
+    if not u32.SetWindowDisplayAffinity(hwnd, WDA_NONE if capturable else WDA_EXCLUDEFROMCAPTURE):
         print("ThunderTiel: screenshot: SetWindowDisplayAffinity failed, error", ctypes.GetLastError())
-    cur = wt.DWORD(99)
-    u32.GetWindowDisplayAffinity(_state["hwnd"], ctypes.byref(cur))
-    print("ThunderTiel: screenshot: Blender %s (affinity now 0x%x)" % ("capturable" if want else "hidden again", cur.value))
-    if want:
-        # When Blender is the front window, Windows keeps showing the old (excluded) image until
-        # Blender draws a new frame: force a full repaint so the screenshot sees it.
-        u32.RedrawWindow(_state["hwnd"], None, None, 0x1 | 0x80 | 0x100 | 0x400)  # INVALIDATE|ALLCHILDREN|UPDATENOW|FRAME
-        try:
-            for w in bpy.context.window_manager.windows:
-                for ar in w.screen.areas:
-                    ar.tag_redraw()
-        except Exception:
-            pass
-    _snap_applied.set()
+    if capturable:
+        u32.RedrawWindow(hwnd, None, None, 0x1 | 0x80 | 0x100 | 0x400)
+        for w in bpy.context.window_manager.windows:
+            for ar in w.screen.areas:
+                ar.tag_redraw()
 
-def _addon_prefs():
-    a = bpy.context.preferences.addons.get(__package__)
-    return a.preferences if a else None
-
-def start_snap_hook():
-    stop_snap_hook()
-    p = _addon_prefs()
-    if not SUPPORTED or p is None or not p.snap_enabled or _state["thread"] is None:
-        print("ThunderTiel: screenshot hotkey off (prefs found: %s, allowed: %s)"
-              % (p is not None, getattr(p, "snap_enabled", None)))
-        return
+def take_screenshot(tool_key):
+    """Main thread. Returns False if the tool hotkey is not understood."""
     from . import snapkey
-    h = snapkey.SnapHook(p.snap_hotkey, _snap_begin, _snap_end)
-    h.start()
-    _state["snap"] = h
+    key = snapkey.parse_hotkey(tool_key)
+    if key is None:
+        return False
+    if _state["thread"] is None or _state["frozen"]:   # see-through off (or busy): just pass the key on
+        if not _state["frozen"]:
+            snapkey.send_hotkey(*key)
+        return True
+    _state["frozen"] = True
 
-def stop_snap_hook():
-    if _state["snap"] is not None:
-        _state["snap"].stop()
-        _state["snap"] = None
-    _state["frozen"] = False
+    def show():
+        _snap_affinity(True)
+        bpy.app.timers.register(fire, first_interval=SNAP_SHOW)
 
-def upd_snap(s, c):
-    if _state["thread"] is not None:
-        start_snap_hook()
+    def fire():
+        snapkey.send_hotkey(*key)
+        bpy.app.timers.register(restore, first_interval=SNAP_RESTORE)
+
+    def restore():
+        if _state["thread"] is not None:   # still on
+            _snap_affinity(False)
+        _state["frozen"] = False
+
+    bpy.app.timers.register(show, first_interval=SNAP_FREEZE)
+    return True
 
 
 def capture_loop(stop):
@@ -263,7 +241,8 @@ def capture_loop(stop):
                 f = a.astype(np.float32)   # new array each frame: no tearing
                 serial += 1
                 with _state["lock"]:
-                    _state["frames"][key] = (f, serial)
+                    if not _state["frozen"]:   # grabbed while Blender became capturable: drop it
+                        _state["frames"][key] = (f, serial)
             for key in list(bgra):
                 if key not in rects:
                     bgra.pop(key, None)
@@ -357,7 +336,6 @@ def redraw_tick():
     if p is None or not p.opacity_enabled or not hwnd:
         _state["timer_on"] = False
         return None
-    _apply_snap_request()
     try:
         cx, cy, ch = window_client_info(hwnd)
         rects, areas = {}, {}
@@ -412,9 +390,8 @@ def set_enabled(on):
             t.start()
         if not bpy.app.timers.is_registered(redraw_tick):
             bpy.app.timers.register(redraw_tick, first_interval=0.0)
-        start_snap_hook()
     else:
-        stop_snap_hook()
+        _state["frozen"] = False
         set_capture_excluded(_state["hwnd"], False)
         if SUPPORTED:
             set_not_occluding(_state["hwnd"], False)
@@ -512,20 +489,29 @@ def draw(s, c):
         a.prop(p, "expanded", text="", icon='TRIA_LEFT' if p.expanded else 'TRIA_RIGHT', emboss=False)
         r.separator(factor=EDGE)
 
+class THUNDERTIEL_OT_screenshot(bpy.types.Operator):
+    bl_idname = "thundertiel.screenshot"
+    bl_label = "Screenshot With Backdrop"
+    bl_description = "Let your screenshot tool capture Blender together with the see-through backdrop"
+    def execute(self, context):
+        if not SUPPORTED:
+            return {'CANCELLED'}
+        a = context.preferences.addons.get(__package__)
+        if a is None or not take_screenshot(a.preferences.snap_hotkey):
+            self.report({'WARNING'}, "ThunderTiel: screenshot tool hotkey not understood (see add-on preferences)")
+            return {'CANCELLED'}
+        return {'FINISHED'}
+
 class ThunderTielPreferences(bpy.types.AddonPreferences):
     # Kept only to undo the magenta theme background left by See View 0.1 (old name).
     bl_idname = __package__
     has_saved: bpy.props.BoolProperty(default=False)
     saved_type: bpy.props.StringProperty(default='SINGLE_COLOR')
     saved_color: bpy.props.FloatVectorProperty(size=3, subtype='COLOR_GAMMA', default=(0.188, 0.188, 0.188))
-    snap_enabled: bpy.props.BoolProperty(
-        name="Allow Screenshots",
-        description="When the screenshot hotkey is pressed, briefly let screenshot tools (Snipaste, Print Screen...) capture Blender with the backdrop",
-        default=True, update=upd_snap)
     snap_hotkey: bpy.props.StringProperty(
-        name="Screenshot Hotkey",
+        name="Screenshot Tool Hotkey",
         description="The hotkey of your screenshot tool, e.g. F1 (Snipaste), PrintScreen, Ctrl+Shift+A, Win+Shift+S",
-        default="F1", update=upd_snap)
+        default="F1")
 
     def draw(self, context):
         col = self.layout.column()
@@ -533,18 +519,23 @@ class ThunderTielPreferences(bpy.types.AddonPreferences):
             col.label(text="ThunderTiel works on Windows only.", icon='ERROR')
         col.label(text="Blender is hidden from screenshots/screen sharing while ThunderTiel is on.", icon='INFO')
         col.separator()
-        col.prop(self, "snap_enabled")
-        row = col.row()
-        row.enabled = self.snap_enabled
-        row.prop(self, "snap_hotkey")
-        if self.snap_enabled:
-            ok = True
-            if SUPPORTED:
-                from . import snapkey
-                ok = snapkey.parse_hotkey(self.snap_hotkey) is not None
-            if not ok:
-                col.label(text="Hotkey not understood. Examples: F1, PrintScreen, Ctrl+Shift+A", icon='ERROR')
-            col.label(text="Pressing it pauses the backdrop for a moment so the screenshot shows what you see.")
+        box = col.box()
+        box.label(text="Screenshots while see-through is on", icon='IMAGE_DATA')
+        box.prop(self, "snap_hotkey")
+        if SUPPORTED:
+            from . import snapkey
+            if snapkey.parse_hotkey(self.snap_hotkey) is None:
+                box.label(text="Hotkey not understood. Examples: F1, PrintScreen, Ctrl+Shift+A", icon='ERROR')
+        kc = context.window_manager.keyconfigs.user
+        km = kc.keymaps.get("Window")
+        kmi = None
+        if km:
+            kmi = next((k for k in km.keymap_items if k.idname == THUNDERTIEL_OT_screenshot.bl_idname), None)
+        if kmi:
+            import rna_keymap_ui
+            box.label(text="Press this in Blender instead of the tool's hotkey:")
+            rna_keymap_ui.draw_kmi([], kc, km, kmi, box, 0)
+        box.label(text="It pauses the backdrop for a moment, then opens your screenshot tool.")
 
 def undo_old_magenta_theme():
     try:
@@ -562,7 +553,7 @@ def undo_old_magenta_theme():
         print("ThunderTiel: could not reset theme:", e)
 
 addon_keymaps = []
-classes = [ThunderTielProps, THUNDERTIEL_OT_toggle, ThunderTielPreferences]
+classes = [ThunderTielProps, THUNDERTIEL_OT_toggle, THUNDERTIEL_OT_screenshot, ThunderTielPreferences]
 
 _icons = None
 
@@ -595,6 +586,8 @@ def register():
     if kc:
         km = kc.keymaps.new(name="Window", space_type='EMPTY')
         kmi = km.keymap_items.new("thundertiel.toggle", type='H', value='PRESS', ctrl=True, alt=True, shift=True)
+        addon_keymaps.append((km, kmi))
+        kmi = km.keymap_items.new("thundertiel.screenshot", type='F1', value='PRESS', ctrl=True)
         addon_keymaps.append((km, kmi))
 
 def unregister():
