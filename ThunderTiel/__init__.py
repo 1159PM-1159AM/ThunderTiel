@@ -169,6 +169,7 @@ import threading
 
 _state = {"hwnd": None, "handler": None, "timer_on": False,
           "image_handler": None,
+          "areas_off": set(),  # area ptrs the user turned see-through off for (header bird button)
           "excluded": set(),  # every Blender window hidden from capture (main + floating)
           "win_hwnds": {},    # Blender window ptr -> HWND
           "win_keys": None,   # window ptrs win_hwnds was built for
@@ -282,6 +283,8 @@ def draw_backdrop():
     if not p.opacity_enabled or p.window_opacity >= 100:
         return
     r = bpy.context.region
+    if bpy.context.area.as_pointer() in _state["areas_off"]:
+        return
     is_image = bpy.context.area.type == 'IMAGE_EDITOR'
     key = r.as_pointer()
     with _state["lock"]:
@@ -348,7 +351,7 @@ def redraw_tick():
                 continue
             cx, cy, ch = window_client_info(whwnd)
             for area in win.screen.areas:
-                if area.type not in AREA_TYPES:
+                if area.type not in AREA_TYPES or area.as_pointer() in _state["areas_off"]:
                     continue
                 for r in area.regions:
                     if r.type == 'WINDOW' and r.width > 1 and r.height > 1:
@@ -491,6 +494,35 @@ class THUNDERTIEL_OT_toggle_keep_models(bpy.types.Operator):
         p.keep_models = not p.keep_models
         return {'FINISHED'}
 
+class THUNDERTIEL_OT_toggle_area(bpy.types.Operator):
+    bl_idname = "wm.thundertiel_toggle_area"
+    bl_label = "Toggle See-through in This Area"
+    bl_description = "Turn see-through on or off for this area only"
+
+    @classmethod
+    def poll(cls, context):
+        return context.area is not None and context.area.type in AREA_TYPES
+
+    def execute(self, context):
+        k = context.area.as_pointer()
+        off = _state["areas_off"]
+        if k in off:
+            off.discard(k)
+        else:
+            off.add(k)
+        context.area.tag_redraw()
+        return {'FINISHED'}
+
+def draw_area_button(s, c):
+    """Bird button in each 3D Viewport / Image Editor header, shown while ThunderTiel is on."""
+    p = c.window_manager.thundertiel_props
+    if not p.opacity_enabled or c.area is None:
+        return
+    on = c.area.as_pointer() not in _state["areas_off"]
+    ic = _icons.get("bird_on" if on else "bird_off") if _icons else None
+    kw = {"icon_value": ic.icon_id} if ic else {"icon": 'GHOST_ENABLED' if on else 'GHOST_DISABLED'}
+    s.layout.operator(THUNDERTIEL_OT_toggle_area.bl_idname, text="", emboss=False, depress=on, **kw)
+
 ICON_SCALE_X = 1.0   # icon button width (1 = Blender default)
 GAP = 0.25           # space between controls
 EDGE = 0.6           # space between the frame and the first/last icon
@@ -559,7 +591,7 @@ def undo_old_magenta_theme():
         print("ThunderTiel: could not reset theme:", e)
 
 addon_keymaps = []
-classes = [ThunderTielProps, THUNDERTIEL_OT_toggle, THUNDERTIEL_OT_toggle_keep_models, ThunderTielPreferences]
+classes = [ThunderTielProps, THUNDERTIEL_OT_toggle, THUNDERTIEL_OT_toggle_keep_models, THUNDERTIEL_OT_toggle_area, ThunderTielPreferences]
 
 _icons = None
 
@@ -587,6 +619,8 @@ def register():
     updater.register()
     bpy.types.WindowManager.thundertiel_props = bpy.props.PointerProperty(type=ThunderTielProps)
     bpy.types.TOPBAR_HT_upper_bar.append(draw)
+    bpy.types.VIEW3D_HT_header.append(draw_area_button)
+    bpy.types.IMAGE_HT_header.append(draw_area_button)
     undo_old_magenta_theme()
     kc = bpy.context.window_manager.keyconfigs.addon
     if kc:
@@ -598,6 +632,8 @@ def unregister():
     free_icons()
     set_enabled(False)
     bpy.types.TOPBAR_HT_upper_bar.remove(draw)
+    bpy.types.VIEW3D_HT_header.remove(draw_area_button)
+    bpy.types.IMAGE_HT_header.remove(draw_area_button)
     updater.unregister()
     del bpy.types.WindowManager.thundertiel_props
     for cls in reversed(classes):
