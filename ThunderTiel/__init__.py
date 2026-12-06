@@ -33,6 +33,7 @@ if SUPPORTED:
         (u32.ClientToScreen, wt.BOOL, [P, ctypes.POINTER(wt.POINT)]),
         (u32.GetClientRect, wt.BOOL, [P, ctypes.POINTER(wt.RECT)]),
         (u32.SetWindowDisplayAffinity, wt.BOOL, [P, wt.DWORD]),
+        (u32.GetWindowDisplayAffinity, wt.BOOL, [P, ctypes.POINTER(wt.DWORD)]),
         (u32.IsWindow, wt.BOOL, [P]),
         (u32.GetWindowLongW, wt.LONG, [P, ctypes.c_int]),
         (u32.SetWindowLongW, wt.LONG, [P, ctypes.c_int, wt.LONG]),
@@ -167,6 +168,9 @@ def _apply_snap_request():
     ok = u32.SetWindowDisplayAffinity(_state["hwnd"], WDA_NONE if want else WDA_EXCLUDEFROMCAPTURE)
     if not ok:
         print("ThunderTiel: screenshot: SetWindowDisplayAffinity failed, error", ctypes.GetLastError())
+    cur = wt.DWORD(99)
+    u32.GetWindowDisplayAffinity(_state["hwnd"], ctypes.byref(cur))
+    print("ThunderTiel: screenshot: Blender %s (affinity now 0x%x)" % ("capturable" if want else "hidden again", cur.value))
     _snap_applied.set()
 
 def _addon_prefs():

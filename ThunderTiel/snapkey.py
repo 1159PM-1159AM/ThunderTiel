@@ -17,7 +17,7 @@ INPUT_KEYBOARD, KEYEVENTF_KEYUP, KEYEVENTF_EXTENDEDKEY = 1, 0x2, 0x1
 MARK = 0x54544C31  # dwExtraInfo on keys we inject, so the hook lets them through
 
 FREEZE_WAIT = 0.04    # let the capture thread finish its current frame
-SHOW_WAIT = 0.10      # let Windows redraw Blender as capturable before the tool grabs
+SHOW_WAIT = 0.25      # let Windows redraw Blender as capturable before the tool grabs
 RESTORE_AFTER = 1.5   # then hide Blender from capture again
 
 MODS = {"CTRL": (0x11,), "CONTROL": (0x11,), "SHIFT": (0x10,), "ALT": (0x12,),
@@ -136,6 +136,7 @@ class SnapHook:
             self.on_begin(FREEZE_WAIT)
             time.sleep(SHOW_WAIT)
             _send_key(vk)                 # now the screenshot tool sees the key
+            print("ThunderTiel: screenshot: key passed on to the screenshot tool")
             time.sleep(RESTORE_AFTER)
         except Exception as e:
             print("ThunderTiel: screenshot passthrough failed:", e)
