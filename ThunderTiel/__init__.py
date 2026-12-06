@@ -136,16 +136,38 @@ _state = {"hwnd": None, "handler": None, "timer_on": False,
 
 # ---- let screenshot tools capture Blender (see snapkey.py)
 
+# The window's capture setting is changed on Blender's main thread (in redraw_tick),
+# because SetWindowDisplayAffinity can refuse calls from other threads.
+_snap_applied = threading.Event()
+
+def _request_capturable(on):
+    _snap_applied.clear()
+    _state["want_capturable"] = on
+    if not _snap_applied.wait(0.5):
+        print("ThunderTiel: screenshot: Blender did not apply the capture change in time")
+
 def _snap_begin(wait):
     import time
+    print("ThunderTiel: screenshot hotkey pressed, letting the screenshot tool see Blender")
     _state["frozen"] = True
     time.sleep(wait)
-    set_capture_excluded(_state["hwnd"], False)
+    _request_capturable(True)
 
 def _snap_end():
     if _state["thread"] is not None:   # still on: hide from capture again, resume live backdrop
-        set_capture_excluded(_state["hwnd"], True)
+        _request_capturable(False)
     _state["frozen"] = False
+
+def _apply_snap_request():
+    """Main thread, from redraw_tick."""
+    want = _state.get("want_capturable")
+    if want is None:
+        return
+    _state["want_capturable"] = None
+    ok = u32.SetWindowDisplayAffinity(_state["hwnd"], WDA_NONE if want else WDA_EXCLUDEFROMCAPTURE)
+    if not ok:
+        print("ThunderTiel: screenshot: SetWindowDisplayAffinity failed, error", ctypes.GetLastError())
+    _snap_applied.set()
 
 def _addon_prefs():
     a = bpy.context.preferences.addons.get(__package__)
@@ -318,6 +340,7 @@ def redraw_tick():
     if p is None or not p.opacity_enabled or not hwnd:
         _state["timer_on"] = False
         return None
+    _apply_snap_request()
     try:
         cx, cy, ch = window_client_info(hwnd)
         rects, areas = {}, {}

@@ -150,8 +150,9 @@ class SnapHook:
         h = u32.SetWindowsHookExW(WH_KEYBOARD_LL, self._proc, k32.GetModuleHandleW(None), 0)
         ready.set()
         if not h:
-            print("ThunderTiel: could not install screenshot hotkey hook")
+            print("ThunderTiel: could not install screenshot hotkey hook, error", ctypes.GetLastError())
             return
+        print("ThunderTiel: screenshot hotkey hook on, key", self.key)
         msg = wt.MSG()
         try:
             while u32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
