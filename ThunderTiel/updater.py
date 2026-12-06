@@ -198,9 +198,13 @@ class THUNDERTIEL_PT_update(bpy.types.Panel):
             r.operator(THUNDERTIEL_OT_update_check.bl_idname, text="", icon='FILE_REFRESH')
 
 
+def has_update():
+    return state["status"] in ("available", "downloading", "installed")
+
+
 def draw_button(layout, icons):
     """Update icon drawn after the lock icon; red when a new version exists."""
-    new = state["status"] in ("available", "downloading", "installed")
+    new = has_update()
     ic = icons.get("update_new" if new else "update") if icons else None
     sub = layout.row(align=True)
     sub.emboss = 'NONE'

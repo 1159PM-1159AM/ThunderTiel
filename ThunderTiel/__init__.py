@@ -368,6 +368,7 @@ class ThunderTielProps(bpy.types.PropertyGroup):
     window_opacity: bpy.props.FloatProperty(name="Viewport Opacity", default=60, min=0, max=100, step=100, precision=0, subtype='PERCENTAGE', update=upd_opacity)
     opacity_enabled: bpy.props.BoolProperty(name="See-through Viewport", default=False, update=upd_enabled)
     opacity_locked: bpy.props.BoolProperty(name="Lock", default=False)
+    expanded: bpy.props.BoolProperty(name="Show ThunderTiel Controls", description="Show or hide the ThunderTiel controls", default=False)
     keep_models: bpy.props.BoolProperty(
         name="Keep Models Opaque",
         description="Only the empty background is see-through; models stay fully visible",
@@ -395,15 +396,19 @@ def draw(s, c):
             r.prop(p, "opacity_enabled", text="", icon_value=ic.icon_id, emboss=False)
         else:
             r.prop(p, "opacity_enabled", text="", icon='GHOST_ENABLED' if p.opacity_enabled else 'GHOST_DISABLED', emboss=False)
-        sub = r.row(align=True)
-        sub.ui_units_x = 2.25
-        sub.enabled = not p.opacity_locked and p.opacity_enabled
-        sub.prop(p, "window_opacity", text="", slider=True)
-        m = r.row(align=True)
-        m.enabled = p.opacity_enabled
-        m.prop(p, "keep_models", text="", icon='MESH_CUBE' if p.keep_models else 'CUBE', emboss=False)
-        r.prop(p, "opacity_locked", text="", icon='LOCKED' if p.opacity_locked else 'UNLOCKED', emboss=False)
-        updater.draw_button(r, _icons)
+        if p.expanded:
+            sub = r.row(align=True)
+            sub.ui_units_x = 2.25
+            sub.enabled = not p.opacity_locked and p.opacity_enabled
+            sub.prop(p, "window_opacity", text="", slider=True)
+            m = r.row(align=True)
+            m.enabled = p.opacity_enabled
+            m.prop(p, "keep_models", text="", icon='MESH_CUBE' if p.keep_models else 'CUBE', emboss=False)
+            r.prop(p, "opacity_locked", text="", icon='LOCKED' if p.opacity_locked else 'UNLOCKED', emboss=False)
+            updater.draw_button(r, _icons)
+        a = r.row(align=True)
+        a.alert = not p.expanded and updater.has_update()  # hint while the red update icon is hidden
+        a.prop(p, "expanded", text="", icon='LEFTARROW_THIN' if p.expanded else 'RIGHTARROW_THIN', emboss=False)
 
 class ThunderTielPreferences(bpy.types.AddonPreferences):
     # Kept only to undo the magenta theme background left by See View 0.1 (old name).
