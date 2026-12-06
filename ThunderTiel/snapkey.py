@@ -85,6 +85,7 @@ u32.SendInput.restype, u32.SendInput.argtypes = wt.UINT, [wt.UINT, ctypes.POINTE
 u32.GetAsyncKeyState.restype, u32.GetAsyncKeyState.argtypes = ctypes.c_short, [ctypes.c_int]
 k32.GetModuleHandleW.restype, k32.GetModuleHandleW.argtypes = ctypes.c_void_p, [wt.LPCWSTR]
 k32.GetCurrentThreadId.restype = wt.DWORD
+k32.GetTickCount.restype = wt.DWORD
 
 
 def _send_key(vk):
@@ -124,6 +125,8 @@ class SnapHook:
                             self.eat_vk = None
                         return 1        # held-back key (and its auto-repeat / release)
                     if down and not self.busy and self._mods_held(mods):
+                        print("ThunderTiel: screenshot: key reached ThunderTiel %d ms after it was pressed"
+                              % ((k32.GetTickCount() - k.time) & 0xFFFFFFFF))
                         self.busy, self.eat_vk = True, vk
                         threading.Thread(target=self._snap, args=(vk,), daemon=True).start()
                         return 1
