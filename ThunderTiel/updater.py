@@ -1,22 +1,21 @@
-# ThunderTiel updater: checks a public Google Drive folder for newer releases
-# (same idea as Spider Tools) and installs them over the current add-on folder.
+# ThunderTiel updater: checks the public GitHub repo for a newer version tag
+# and installs it over the current add-on folder.
 #
-# How to publish a release: upload a zip named like "ThunderTiel_v1.2.0.zip"
-# (containing the ThunderTiel/ folder) to the Drive folder below.
-# Optional: a versions.json in the same folder, Spider Tools style:
-#   [{"filename": "ThunderTiel_v1.2.0", "file_id": "<drive id>", "version": "1.2.0"}, ...]
+# How to publish a release: raise "version" in bl_info, commit, then push a tag
+# named like "v1.3.0" (e.g. `git tag v1.3.0 && git push origin v1.3.0`, or create
+# a Release with that tag on GitHub). The tag's source zip is downloaded and the
+# ThunderTiel/ folder inside it is copied over this add-on.
 
-import bpy, os, re, json, shutil, tempfile, threading, zipfile, html
+import bpy, os, re, json, shutil, tempfile, threading, zipfile
 import urllib.request
 
-FOLDER_ID = "137bTzq-XxafA6-EEWFWcLlErdd6NpLxO"
-LIST_URL = "https://drive.google.com/embeddedfolderview?id=" + FOLDER_ID
-DOWNLOAD_URL = "https://drive.usercontent.google.com/download?id={}&export=download&confirm=t"
-NAME_RE = re.compile(r"thunder\s*tiel[ _\-]*v?(\d+(?:\.\d+)*)\.zip$", re.I)
+REPO = "1159PM-1159AM/ThunderTiel"
+TAGS_URL = "https://api.github.com/repos/" + REPO + "/tags?per_page=100"
+DOWNLOAD_URL = "https://codeload.github.com/" + REPO + "/zip/refs/tags/{}"
 ADDON_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # status: idle | checking | latest | available | downloading | installed | error
-state = {"status": "idle", "version": "", "file_id": "", "error": ""}
+state = {"status": "idle", "version": "", "tag": "", "error": ""}
 
 
 def current_version():
@@ -69,26 +68,13 @@ def _start_poll():
 
 
 def _releases():
-    """Return [(version_tuple, file_id)] found in the Drive folder."""
-    page = _get(LIST_URL).decode("utf-8", "replace")
-    entries = re.findall(r'id="entry-([\w\-]+)".*?class="flip-entry-title">([^<]*)<', page, re.S)
+    """Return [(version_tuple, tag_name)] for every version tag on GitHub."""
     out = []
-    for fid, title in entries:
-        title = html.unescape(title).strip()
-        if title.lower() == "versions.json":
-            try:
-                for e in json.loads(_get(DOWNLOAD_URL.format(fid)).decode("utf-8-sig")):
-                    v = parse_ver(str(e.get("version", "")))
-                    if v and e.get("file_id"):
-                        out.append((v, e["file_id"]))
-            except Exception as ex:
-                print("ThunderTiel: versions.json unreadable:", ex)
-            continue
-        m = NAME_RE.search(title)
-        if m:
-            v = parse_ver(m.group(1))
-            if v:
-                out.append((v, fid))
+    for t in json.loads(_get(TAGS_URL).decode("utf-8")):
+        name = t.get("name", "")
+        v = parse_ver(name)
+        if v:
+            out.append((v, name))
     return out
 
 
@@ -97,12 +83,12 @@ def _check_worker():
         rel = _releases()
         best = max(rel, default=None)
         if best and best[0] > current_version():
-            _set(status="available", version=vstr(best[0]), file_id=best[1], error="")
+            _set(status="available", version=vstr(best[0]), tag=best[1], error="")
         else:
-            _set(status="latest", version=vstr(current_version()), file_id="", error="")
+            _set(status="latest", version=vstr(current_version()), tag="", error="")
     except Exception as ex:
         print("ThunderTiel: update check failed:", ex)
-        _set(status="error", error="Can't reach Google Drive")
+        _set(status="error", error="Can't reach GitHub")
 
 
 def check_async():
@@ -113,12 +99,12 @@ def check_async():
     _start_poll()
 
 
-def _install_worker(file_id, version):
+def _install_worker(tag, version):
     tmp = tempfile.mkdtemp(prefix="thundertiel_upd_")
     try:
         zpath = os.path.join(tmp, "update.zip")
         with open(zpath, "wb") as f:
-            f.write(_get(DOWNLOAD_URL.format(file_id), timeout=120))
+            f.write(_get(DOWNLOAD_URL.format(tag), timeout=120))
         if not zipfile.is_zipfile(zpath):
             raise RuntimeError("downloaded file is not a zip")
         out = os.path.join(tmp, "x")
@@ -131,7 +117,7 @@ def _install_worker(file_id, version):
         # the add-on root is the shallowest folder holding __init__.py
         src = None
         for d, _dirs, files in sorted(os.walk(out), key=lambda t: t[0].count(os.sep)):
-            if "__init__.py" in files and "__MACOSX" not in d:
+            if "__init__.py" in files and "bl_info" in open(os.path.join(d, "__init__.py"), encoding="utf-8", errors="replace").read():
                 src = d
                 break
         if src is None:
@@ -151,13 +137,13 @@ def _install_worker(file_id, version):
 class THUNDERTIEL_OT_update_install(bpy.types.Operator):
     bl_idname = "thundertiel.update_install"
     bl_label = "Update"
-    bl_description = "Download and install the latest ThunderTiel from Google Drive"
+    bl_description = "Download and install the latest ThunderTiel from GitHub"
 
     def execute(self, context):
         if state["status"] != "available":
             return {'CANCELLED'}
         state["status"] = "downloading"
-        threading.Thread(target=_install_worker, args=(state["file_id"], state["version"]), daemon=True).start()
+        threading.Thread(target=_install_worker, args=(state["tag"], state["version"]), daemon=True).start()
         _start_poll()
         return {'FINISHED'}
 
@@ -165,7 +151,7 @@ class THUNDERTIEL_OT_update_install(bpy.types.Operator):
 class THUNDERTIEL_OT_update_check(bpy.types.Operator):
     bl_idname = "thundertiel.update_check"
     bl_label = "Check for Updates"
-    bl_description = "Check Google Drive for a newer ThunderTiel"
+    bl_description = "Check GitHub for a newer ThunderTiel"
 
     def execute(self, context):
         check_async()
