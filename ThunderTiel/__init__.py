@@ -390,20 +390,20 @@ def draw(s, c):
         p = c.window_manager.thundertiel_props
         r = s.layout.row(align=True)
         r.separator(factor=1)
-        updater.draw_button(r, _icons)
         ic = _icons.get("bird_on" if p.opacity_enabled else "bird_off") if _icons else None
         if ic:
             r.prop(p, "opacity_enabled", text="", icon_value=ic.icon_id, emboss=False)
         else:
             r.prop(p, "opacity_enabled", text="", icon='GHOST_ENABLED' if p.opacity_enabled else 'GHOST_DISABLED', emboss=False)
         sub = r.row(align=True)
-        sub.ui_units_x = 4.5
+        sub.ui_units_x = 2.25
         sub.enabled = not p.opacity_locked and p.opacity_enabled
         sub.prop(p, "window_opacity", text="", slider=True)
         m = r.row(align=True)
         m.enabled = p.opacity_enabled
         m.prop(p, "keep_models", text="", icon='MESH_CUBE' if p.keep_models else 'CUBE', emboss=False)
         r.prop(p, "opacity_locked", text="", icon='LOCKED' if p.opacity_locked else 'UNLOCKED', emboss=False)
+        updater.draw_button(r, _icons)
 
 class ThunderTielPreferences(bpy.types.AddonPreferences):
     # Kept only to undo the magenta theme background left by See View 0.1 (old name).
