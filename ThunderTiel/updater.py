@@ -194,6 +194,7 @@ def draw_button(layout, icons):
     ic = icons.get("update_new" if new else "update") if icons else None
     sub = layout.row(align=True)
     sub.emboss = 'NONE'
+    sub.ui_units_x = 1  # a popover reserves room for a dropdown arrow; keep it one icon wide
     if ic:
         sub.popover(THUNDERTIEL_PT_update.__name__, text="", icon_value=ic.icon_id)
     else:
