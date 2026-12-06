@@ -6,7 +6,7 @@
 # a Release with that tag on GitHub). The tag's source zip is downloaded and the
 # ThunderTiel/ folder inside it is copied over this add-on.
 
-import bpy, os, re, json, shutil, tempfile, threading, zipfile
+import bpy, os, re, json, shutil, tempfile, threading, time, zipfile
 import urllib.request
 
 REPO = "1159PM-1159AM/ThunderTiel"
@@ -14,8 +14,14 @@ TAGS_URL = "https://api.github.com/repos/" + REPO + "/tags?per_page=100"
 DOWNLOAD_URL = "https://codeload.github.com/" + REPO + "/zip/refs/tags/{}"
 ADDON_DIR = os.path.dirname(os.path.abspath(__file__))
 
-# status: idle | checking | latest | available | downloading | installed | error
-state = {"status": "idle", "version": "", "tag": "", "error": ""}
+# status: idle | latest | available | downloading | installed | error
+# "checking" is separate so the last result stays on screen while a re-check runs.
+state = {"status": "idle", "version": "", "tag": "", "error": "", "checking": False}
+
+REFRESH_GAP = 0.5     # popover not drawn for this long = it was closed, so the next draw is a fresh open
+REFRESH_MIN = 5.0     # never ask GitHub more often than this (unauthenticated limit: 60 an hour)
+_last_draw = 0.0
+_last_check = 0.0
 
 
 def current_version():
@@ -59,7 +65,7 @@ def _set(**kw):
 def _poll():
     # main-thread timer: redraw the top bar until background work finishes
     _redraw()
-    return 0.5 if state["status"] in ("checking", "downloading") else None
+    return 0.5 if state["checking"] or state["status"] == "downloading" else None
 
 
 def _start_poll():
@@ -83,18 +89,20 @@ def _check_worker():
         rel = _releases()
         best = max(rel, default=None)
         if best and best[0] > current_version():
-            _set(status="available", version=vstr(best[0]), tag=best[1], error="")
+            _set(status="available", version=vstr(best[0]), tag=best[1], error="", checking=False)
         else:
-            _set(status="latest", version=vstr(current_version()), tag="", error="")
+            _set(status="latest", version=vstr(current_version()), tag="", error="", checking=False)
     except Exception as ex:
         print("ThunderTiel: update check failed:", ex)
-        _set(status="error", error="Can't reach GitHub")
+        _set(status="error", error="Can't reach GitHub", checking=False)
 
 
 def check_async():
-    if state["status"] in ("checking", "downloading"):
+    global _last_check
+    if state["checking"] or state["status"] in ("downloading", "installed"):
         return
-    state["status"] = "checking"
+    state["checking"] = True
+    _last_check = time.monotonic()
     threading.Thread(target=_check_worker, daemon=True).start()
     _start_poll()
 
@@ -165,7 +173,14 @@ class THUNDERTIEL_PT_update(bpy.types.Panel):
     bl_ui_units_x = 8
 
     def draw(self, context):
+        global _last_draw
+        now = time.monotonic()
+        if now - _last_draw > REFRESH_GAP and now - _last_check > REFRESH_MIN:
+            check_async()          # the popover was just opened: always re-check GitHub
+        _last_draw = now
         s = state["status"]
+        busy = state["checking"]
+        refresh = 'TIME' if busy else 'FILE_REFRESH'
         r = self.layout.row(align=True)
         if s == "available":
             r.label(text="v" + state["version"])
@@ -174,14 +189,14 @@ class THUNDERTIEL_PT_update(bpy.types.Panel):
             r.label(text="Updating v" + state["version"] + "...", icon='TIME')
         elif s == "installed":
             r.label(text="Restart Blender", icon='CHECKMARK')
-        elif s == "checking":
+        elif s == "idle":
             r.label(text="Checking...", icon='TIME')
         elif s == "error":
             r.label(text=state["error"], icon='ERROR')
-            r.operator(THUNDERTIEL_OT_update_check.bl_idname, text="", icon='FILE_REFRESH')
+            r.operator(THUNDERTIEL_OT_update_check.bl_idname, text="", icon=refresh)
         else:
             r.label(text="v" + vstr(current_version()) + " latest")
-            r.operator(THUNDERTIEL_OT_update_check.bl_idname, text="", icon='FILE_REFRESH')
+            r.operator(THUNDERTIEL_OT_update_check.bl_idname, text="", icon=refresh)
 
 
 def has_update():
