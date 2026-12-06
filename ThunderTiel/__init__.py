@@ -364,34 +364,14 @@ def upd_enabled(s, c):
 
 # ================================================================ UI (same as GhostView)
 
-# ---- slide animation for showing/hiding the controls
-SLIDE_TIME = 0.18    # seconds for a full slide
 SLIDER_W = 2.8       # opacity bar width (UI units)
-_slide = 0.0         # 0 = hidden, 1 = fully shown
-_slide_target = 0.0
-
-def _slide_tick():
-    global _slide
-    step = (1.0 / 60.0) / SLIDE_TIME
-    if _slide < _slide_target:
-        _slide = min(_slide_target, _slide + step)
-    else:
-        _slide = max(_slide_target, _slide - step)
-    updater._redraw()
-    return None if _slide == _slide_target else 1.0 / 60.0
-
-def upd_expanded(s, c):
-    global _slide_target
-    _slide_target = 1.0 if s.expanded else 0.0
-    if not bpy.app.timers.is_registered(_slide_tick):
-        bpy.app.timers.register(_slide_tick, first_interval=0.0)
 
 
 class ThunderTielProps(bpy.types.PropertyGroup):
     window_opacity: bpy.props.FloatProperty(name="Viewport Opacity", default=60, min=0, max=100, step=100, precision=0, subtype='PERCENTAGE', update=upd_opacity)
     opacity_enabled: bpy.props.BoolProperty(name="See-through Viewport", default=False, update=upd_enabled)
     opacity_locked: bpy.props.BoolProperty(name="Lock", default=False)
-    expanded: bpy.props.BoolProperty(name="Show ThunderTiel Controls", description="Show or hide the ThunderTiel controls", default=False, update=upd_expanded)
+    expanded: bpy.props.BoolProperty(name="Show ThunderTiel Controls", description="Show or hide the ThunderTiel controls", default=False)
     keep_models: bpy.props.BoolProperty(
         name="Keep Models Opaque",
         description="Only the empty background is see-through; models stay fully visible",
@@ -416,8 +396,6 @@ EDGE = 0.6           # space between the frame and the first/last icon
 def draw(s, c):
     if c.region.alignment == 'RIGHT':
         p = c.window_manager.thundertiel_props
-        if (1.0 if p.expanded else 0.0) != _slide_target:  # e.g. state reset by loading a file
-            upd_expanded(p, c)
         s.layout.separator(factor=1)
         r = s.layout.box().row(align=True)  # frame around all ThunderTiel controls
 
@@ -436,24 +414,15 @@ def draw(s, c):
             b.prop(p, "opacity_enabled", text="", icon_value=ic.icon_id, emboss=False)
         else:
             b.prop(p, "opacity_enabled", text="", icon='GHOST_ENABLED' if p.opacity_enabled else 'GHOST_DISABLED', emboss=False)
-        if _slide > 0.0:
-            # slide: reveal width grows from the bird outwards (ease-out), items appear as they fit
-            t = 1.0 - (1.0 - _slide) ** 3
-            budget = t * (SLIDER_W + 3.0)
-            w = min(budget, SLIDER_W)
-            if w >= 0.2:
-                r.separator(factor=GAP)
-                sub = r.row(align=True)
-                sub.ui_units_x = w
-                sub.enabled = not p.opacity_locked and p.opacity_enabled
-                sub.prop(p, "window_opacity", text="", slider=True)
-            budget -= SLIDER_W
-            if budget >= 0.5:
-                icons_row(p.opacity_enabled).prop(p, "keep_models", text="", icon='MESH_CUBE' if p.keep_models else 'CUBE', emboss=False)
-            if budget >= 1.5:
-                icons_row().prop(p, "opacity_locked", text="", icon='LOCKED' if p.opacity_locked else 'UNLOCKED', emboss=False)
-            if budget >= 2.5:
-                updater.draw_button(icons_row(), _icons)
+        if p.expanded:
+            r.separator(factor=GAP)
+            sub = r.row(align=True)
+            sub.ui_units_x = SLIDER_W
+            sub.enabled = not p.opacity_locked and p.opacity_enabled
+            sub.prop(p, "window_opacity", text="", slider=True)
+            icons_row(p.opacity_enabled).prop(p, "keep_models", text="", icon='MESH_CUBE' if p.keep_models else 'CUBE', emboss=False)
+            icons_row().prop(p, "opacity_locked", text="", icon='LOCKED' if p.opacity_locked else 'UNLOCKED', emboss=False)
+            updater.draw_button(icons_row(), _icons)
         a = icons_row()
         a.alert = not p.expanded and updater.has_update()  # hint while the red update icon is hidden
         a.prop(p, "expanded", text="", icon='TRIA_LEFT' if p.expanded else 'TRIA_RIGHT', emboss=False)
@@ -524,8 +493,6 @@ def register():
         addon_keymaps.append((km, kmi))
 
 def unregister():
-    if bpy.app.timers.is_registered(_slide_tick):
-        bpy.app.timers.unregister(_slide_tick)
     free_icons()
     set_enabled(False)
     bpy.types.TOPBAR_HT_upper_bar.remove(draw)
