@@ -5,10 +5,28 @@
   const txt = (el) => (el ? el.textContent.trim().replace(/\s+/g, " ") : "");
   const video = () => $("video");
 
+  // YouTube without a playlist: the "Up next" suggestions on the right.
+  const RELATED = "ytd-watch-next-secondary-results-renderer yt-lockup-view-model";
+  const relatedLink = (el) => $("a.ytLockupMetadataViewModelTitle", el);
+
   function queueItems() {
-    return MUSIC
-      ? [...document.querySelectorAll("ytmusic-player-queue ytmusic-player-queue-item")]
-      : [...document.querySelectorAll("ytd-playlist-panel-renderer#playlist ytd-playlist-panel-video-renderer")];
+    if (MUSIC) return [...document.querySelectorAll("ytmusic-player-queue ytmusic-player-queue-item")];
+    const list = [...document.querySelectorAll("ytd-playlist-panel-renderer#playlist ytd-playlist-panel-video-renderer")];
+    if (list.length) return list;
+    // single videos only: playlists show "24 videos" instead of a length
+    return [...document.querySelectorAll(RELATED)].filter((el) =>
+      (relatedLink(el)?.getAttribute("href") || "").startsWith("/watch?v=") &&
+      /^\d+(:\d\d)+$/.test(txt($(".ytBadgeShapeText", el))));
+  }
+
+  function itemInfo(el) {
+    if (MUSIC)
+      return { title: txt($(".song-title", el)), artist: txt($(".byline", el)), duration: txt($(".duration", el)) };
+    if (el.tagName === "YT-LOCKUP-VIEW-MODEL")
+      return { title: txt(relatedLink(el)), artist: txt($(".ytContentMetadataViewModelMetadataRow", el)),
+               duration: txt($(".ytBadgeShapeText", el)) };
+    return { title: txt($("#video-title", el)), artist: txt($("#byline", el)),
+             duration: txt($("ytd-thumbnail-overlay-time-status-renderer #text, badge-shape", el)) };
   }
 
   function readState() {
@@ -17,10 +35,7 @@
     let current = items.findIndex((el) =>
       el.hasAttribute("selected") ||
       (MUSIC && (el.getAttribute("play-button-state") || "default") !== "default"));
-    const queue = items.map((el) => MUSIC
-      ? { title: txt($(".song-title", el)), artist: txt($(".byline", el)), duration: txt($(".duration", el)) }
-      : { title: txt($("#video-title", el)), artist: txt($("#byline", el)),
-          duration: txt($("ytd-thumbnail-overlay-time-status-renderer #text, badge-shape", el)) });
+    const queue = items.map(itemInfo);
     let title, artist;
     if (MUSIC) {
       title = txt($("ytmusic-player-bar .title"));
@@ -64,7 +79,7 @@
         if (!el) break;
         const target = MUSIC
           ? $("ytmusic-play-button-renderer", el) || $(".song-title", el)
-          : $("a#wc-endpoint", el) || el;
+          : $("a#wc-endpoint", el) || relatedLink(el) || el;
         target.click();
         break;
       }
