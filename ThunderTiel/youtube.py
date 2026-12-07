@@ -1,5 +1,5 @@
 # YouTube remote in the 3D Viewport header: a seekable timeline bar with the song name
-# scrolling inside it, and prev / play-pause / next buttons.
+# scrolling inside it, and prev / back 10 s / play-pause / forward 10 s / next buttons.
 #
 # Nothing to install. A hidden Windows PowerShell process talks to the Windows media
 # session (SMTC, GlobalSystemMediaTransportControlsSessionManager) and controls the
@@ -181,6 +181,43 @@ class WM_OT_thundertiel_yt_play_pause(_YTOp, bpy.types.Operator):
     action = "play_pause"
 
 
+JUMP_SEC = 10.0
+
+class _YTJumpOp:
+    """Jump back or forward JUMP_SEC seconds, using the same media-session seek as the
+    timeline bar (no keys are pressed). Several quick presses add up, because the
+    position counts from the last jump until the browser reports the new one."""
+    step = 0.0
+
+    @classmethod
+    def poll(cls, context):
+        return SUPPORTED
+
+    def execute(self, context):
+        global _drag
+        pos, end = _position()
+        if not end:
+            return {'CANCELLED'}
+        sec = max(0.0, min(end - 0.5, pos + self.step))
+        _drag = (time.time(), sec)
+        _cmds.put("seek %.2f" % sec)
+        return {'FINISHED'}
+
+
+class WM_OT_thundertiel_yt_back10(_YTJumpOp, bpy.types.Operator):
+    bl_idname = "wm.thundertiel_yt_back10"
+    bl_label = "YouTube Back 10 Seconds"
+    bl_description = "Jump back 10 seconds in the song or clip playing in the browser"
+    step = -JUMP_SEC
+
+
+class WM_OT_thundertiel_yt_fwd10(_YTJumpOp, bpy.types.Operator):
+    bl_idname = "wm.thundertiel_yt_fwd10"
+    bl_label = "YouTube Forward 10 Seconds"
+    bl_description = "Jump forward 10 seconds in the song or clip playing in the browser"
+    step = JUMP_SEC
+
+
 class WM_OT_thundertiel_yt_prev(_YTOp, bpy.types.Operator):
     bl_idname = "wm.thundertiel_yt_prev"
     bl_label = "YouTube Previous"
@@ -268,7 +305,9 @@ def draw_controls(layout):
 
     r = layout.row(align=True)
     r.operator(WM_OT_thundertiel_yt_prev.bl_idname, text="", icon='REW')
+    r.operator(WM_OT_thundertiel_yt_back10.bl_idname, text="", icon='LOOP_BACK')
     r.operator(WM_OT_thundertiel_yt_play_pause.bl_idname, text="", icon='PAUSE' if s.get("playing") else 'PLAY')
+    r.operator(WM_OT_thundertiel_yt_fwd10.bl_idname, text="", icon='LOOP_FORWARDS')
     r.operator(WM_OT_thundertiel_yt_next.bl_idname, text="", icon='FF')
 
     if err:
@@ -314,7 +353,8 @@ def _tick():
     return 1.0 / MARQUEE_SPEED if scrolling else 0.5
 
 
-classes = [WM_OT_thundertiel_yt_prev, WM_OT_thundertiel_yt_play_pause, WM_OT_thundertiel_yt_next]
+classes = [WM_OT_thundertiel_yt_prev, WM_OT_thundertiel_yt_back10, WM_OT_thundertiel_yt_play_pause,
+           WM_OT_thundertiel_yt_fwd10, WM_OT_thundertiel_yt_next]
 
 
 def register():
