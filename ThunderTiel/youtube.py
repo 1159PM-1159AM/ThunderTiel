@@ -242,15 +242,14 @@ def draw_controls(layout):
 
     # the time sits right after the bar's %, in a box of fixed width so it never moves
     tm = layout.row()
-    tm.ui_units_x = 3.2
+    tm.ui_units_x = 2.7
     tm.label(text="%s/%s" % (_fmt(pos), _fmt(end)) if end else "")
 
-    layout.separator(factor=1.5)
     r = layout.row(align=True)
     op = THUNDERTIEL_OT_yt.bl_idname
-    r.operator(op, text="", icon='PREV_KEYFRAME').action = "prev"
+    r.operator(op, text="", icon='REW').action = "prev"
     r.operator(op, text="", icon='PAUSE' if s.get("playing") else 'PLAY').action = "play_pause"
-    r.operator(op, text="", icon='NEXT_KEYFRAME').action = "next"
+    r.operator(op, text="", icon='FF').action = "next"
 
     if err:
         layout.separator(factor=1.5)
