@@ -137,8 +137,11 @@ def _position():
     return (min(pos, end) if end else pos), end
 
 
-def _fmt(sec):
+def _fmt(sec, hours=False):
+    """m:ss, or h:mm:ss for clips of an hour or more."""
     sec = max(0, int(sec))
+    if hours or sec >= 3600:
+        return "%d:%02d:%02d" % (sec // 3600, sec // 60 % 60, sec % 60)
     return "%d:%02d" % (sec // 60, sec % 60)
 
 
@@ -242,8 +245,9 @@ def draw_controls(layout):
 
     # the time sits right after the bar's %, in a box of fixed width so it never moves
     tm = layout.row()
-    tm.ui_units_x = 2.7
-    tm.label(text="%s/%s" % (_fmt(pos), _fmt(end)) if end else "")
+    long_clip = end >= 3600
+    tm.ui_units_x = 3.9 if long_clip else 2.7
+    tm.label(text="%s/%s" % (_fmt(pos, long_clip), _fmt(end, long_clip)) if end else "")
 
     r = layout.row(align=True)
     op = THUNDERTIEL_OT_yt.bl_idname
