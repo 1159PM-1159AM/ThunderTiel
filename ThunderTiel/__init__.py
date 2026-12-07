@@ -474,7 +474,7 @@ class ThunderTielProps(bpy.types.PropertyGroup):
         default=True, update=upd_opacity)
 
 class THUNDERTIEL_OT_toggle(bpy.types.Operator):
-    bl_idname = "thundertiel.toggle"
+    bl_idname = "wm.thundertiel_toggle"  # "wm." prefix so right-click "Assign Shortcut" is offered (Window keymap)
     bl_label = "Toggle ThunderTiel"
     bl_description = "Toggle see-through 3D Viewport and Image Editor on/off"
 
@@ -638,7 +638,7 @@ def register():
     kc = bpy.context.window_manager.keyconfigs.addon
     if kc:
         km = kc.keymaps.new(name="Window", space_type='EMPTY')
-        kmi = km.keymap_items.new("thundertiel.toggle", type='H', value='PRESS', ctrl=True, alt=True, shift=True)
+        kmi = km.keymap_items.new(THUNDERTIEL_OT_toggle.bl_idname, type='H', value='PRESS', ctrl=True, alt=True, shift=True)
         addon_keymaps.append((km, kmi))
 
 def unregister():
