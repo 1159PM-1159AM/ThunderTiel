@@ -1,12 +1,12 @@
-# YouTube remote in the 3D Viewport header: a seekable timeline bar, prev / play-pause /
-# next buttons and the song or clip name.
+# YouTube remote in the 3D Viewport header: a seekable timeline bar with the song name
+# scrolling inside it, and prev / play-pause / next buttons.
 #
 # Nothing to install. A hidden Windows PowerShell process talks to the Windows media
 # session (SMTC, GlobalSystemMediaTransportControlsSessionManager) and controls the
 # browser's session directly (Chrome, Edge, Firefox...). No keys are pressed, so
 # Blender and other apps never see the commands.
 
-import bpy, sys, json, base64, threading, queue, subprocess, time
+import bpy, sys, json, base64, threading, queue, subprocess, time, unicodedata
 
 SUPPORTED = sys.platform == "win32"
 ACTIONS = ("play_pause", "next", "prev")
@@ -175,17 +175,46 @@ class THUNDERTIEL_OT_yt(bpy.types.Operator):
         return {'FINISHED'}
 
 
+MARQUEE_CHARS = 20   # visible characters of the name inside the bar
+MARQUEE_SPEED = 4    # characters per second
+
+def _clusters(text):
+    """Split into characters with their combining marks (Thai vowels/tones) attached."""
+    out = []
+    for ch in text:
+        if out and (unicodedata.combining(ch) or unicodedata.category(ch) == "Mn"):
+            out[-1] += ch
+        else:
+            out.append(ch)
+    return out
+
+def _marquee(text):
+    """A window of the name that slides along in a loop when it is too long."""
+    cl = _clusters(text)
+    if len(cl) <= MARQUEE_CHARS:
+        return text
+    loop = cl + list("   •   ")
+    i = int(time.time() * MARQUEE_SPEED) % len(loop)
+    return "".join((loop + loop)[i:i + MARQUEE_CHARS])
+
+def _song_name():
+    with _lock:
+        s = dict(_state)
+    return " - ".join(x for x in (s.get("title"), s.get("artist")) if x)
+
+
 def draw_controls(layout):
     with _lock:
         s, err = dict(_state), _failed or _state.get("error", "")
     pos, end = _position()
 
-    # timeline bar (drag to seek); the time is shown inside the bar
+    # timeline bar (drag to seek) with the scrolling song name and the time inside
     bar = layout.row(align=True)
-    bar.ui_units_x = 8
+    bar.ui_units_x = 15
     bar.enabled = SUPPORTED and end > 0
+    name = _marquee(_song_name() or "Nothing playing")
     bar.prop(bpy.context.window_manager, "thundertiel_yt_pos", slider=True,
-             text="%s / %s" % (_fmt(pos), _fmt(end)) if end else "-:--")
+             text="%s   %s / %s" % (name, _fmt(pos), _fmt(end)) if end else name)
 
     layout.separator(factor=1.5)
     r = layout.row(align=True)
@@ -194,15 +223,12 @@ def draw_controls(layout):
     r.operator(op, text="", icon='PAUSE' if s.get("playing") else 'PLAY').action = "play_pause"
     r.operator(op, text="", icon='NEXT_KEYFRAME').action = "next"
 
-    layout.separator(factor=1.5)
-    name = layout.row()
-    name.ui_units_x = 9
     if err:
-        name.alert = True
-        name.label(text=err)
-    else:
-        song = " - ".join(x for x in (s.get("title"), s.get("artist")) if x)
-        name.label(text=song or "Nothing playing")
+        layout.separator(factor=1.5)
+        e = layout.row()
+        e.ui_units_x = 9
+        e.alert = True
+        e.label(text=err)
 
 
 # The controls go in the middle of the 3D Viewport header, right after the transform
@@ -223,11 +249,13 @@ def _header_fallback(self, context):
 
 
 def _tick():
-    """Redraw the 3D Viewport headers on news, and twice a second while playing."""
+    """Redraw the 3D Viewport headers on news, while playing, and while the name scrolls."""
     global _changed
     with _lock:
         dirty = _changed or bool(_state.get("playing"))
         _changed = False
+    scrolling = len(_clusters(_song_name())) > MARQUEE_CHARS
+    dirty = dirty or scrolling
     if dirty:
         for w in bpy.context.window_manager.windows:
             for a in w.screen.areas:
@@ -235,7 +263,7 @@ def _tick():
                     for reg in a.regions:
                         if reg.type == 'HEADER':
                             reg.tag_redraw()
-    return 0.5
+    return 1.0 / MARQUEE_SPEED if scrolling else 0.5
 
 
 classes = [THUNDERTIEL_OT_yt]
