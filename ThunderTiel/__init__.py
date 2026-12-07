@@ -589,11 +589,10 @@ class ThunderTielPreferences(bpy.types.AddonPreferences):
         if not SUPPORTED:
             col.label(text="ThunderTiel works on Windows only.", icon='ERROR')
         col.label(text="Blender is hidden from screenshots/screen sharing while ThunderTiel is on.", icon='INFO')
-        col.separator()
-        col.label(text="Snipaste: F1 shows Blender to the screenshot, then presses Ctrl+Shift+F1 for Snipaste.", icon='RESTRICT_RENDER_OFF')
-        col.label(text="Set Snipaste's Snip hotkey to Ctrl+Shift+F1 (Snipaste > Preferences > Control).")
-        if SUPPORTED and not snip.active():
-            col.label(text="F1 is taken by another program (Snipaste still on F1?). Change it, then restart Blender.", icon='ERROR')
+        col.label(text="F1 (Snipaste) shows Blender to the screenshot for a moment.", icon='RESTRICT_RENDER_OFF')
+        err = snip.error() if SUPPORTED else ""
+        if err:
+            col.label(text="F1 helper: " + err, icon='ERROR')
 
 def undo_old_magenta_theme():
     try:
