@@ -584,8 +584,8 @@ class ThunderTielPreferences(bpy.types.AddonPreferences):
     saved_type: bpy.props.StringProperty(default='SINGLE_COLOR')
     saved_color: bpy.props.FloatVectorProperty(size=3, subtype='COLOR_GAMMA', default=(0.188, 0.188, 0.188))
     show_youtube: bpy.props.BoolProperty(
-        name="Show YouTube Controls",
-        description="Show the YouTube song bar and play buttons in the 3D Viewport header",
+        name="Show Media Controls",
+        description="Show the song bar and play buttons in the 3D Viewport header",
         default=True, update=lambda s, c: youtube.set_enabled(s.show_youtube))
 
     def draw(self, context):

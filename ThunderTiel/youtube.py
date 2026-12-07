@@ -65,7 +65,7 @@ _lock = threading.Lock()
 _changed = False
 _stop = threading.Event()
 _thread = None
-_enabled = True      # Preferences > Show YouTube Controls (set on the main thread)
+_enabled = True      # Preferences > Show Media Controls (set on the main thread)
 _drag = (0.0, -1.0)  # (time of the last drag, seconds) so the bar follows the mouse
 
 
@@ -184,21 +184,21 @@ class _YTOp:
 
 class WM_OT_thundertiel_yt_play_pause(_YTOp, bpy.types.Operator):
     bl_idname = "wm.thundertiel_yt_play_pause"
-    bl_label = "YouTube Play / Pause"
-    bl_description = "Play or pause the YouTube tab playing in the browser"
+    bl_label = "Media Play / Pause"
+    bl_description = "Play or pause the song or clip playing in the browser"
     action = "play_pause"
 
 
 class WM_OT_thundertiel_yt_prev(_YTOp, bpy.types.Operator):
     bl_idname = "wm.thundertiel_yt_prev"
-    bl_label = "YouTube Previous"
+    bl_label = "Media Previous"
     bl_description = "Go to the previous song or clip in the browser"
     action = "prev"
 
 
 class WM_OT_thundertiel_yt_next(_YTOp, bpy.types.Operator):
     bl_idname = "wm.thundertiel_yt_next"
-    bl_label = "YouTube Next"
+    bl_label = "Media Next"
     bl_description = "Go to the next song or clip in the browser"
     action = "next"
 
