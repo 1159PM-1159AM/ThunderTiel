@@ -475,8 +475,16 @@ class ThunderTielProps(bpy.types.PropertyGroup):
 
 class THUNDERTIEL_OT_toggle(bpy.types.Operator):
     bl_idname = "thundertiel.toggle"
-    bl_label = "Toggle See-through Viewport"
+    bl_label = "Toggle ThunderTiel"
     bl_description = "Toggle see-through 3D Viewport and Image Editor on/off"
+
+    @classmethod
+    def description(cls, context, properties):
+        # Tooltip line under the title: the current state. (The title itself can't
+        # change at runtime, and keeping this one operator keeps the "Shortcut:"
+        # line and right-click shortcut editing working.)
+        p = context.window_manager.thundertiel_props
+        return "ThunderTiel : On" if p.opacity_enabled else "ThunderTiel : Off"
 
     def execute(self, context):
         if not SUPPORTED:
@@ -486,20 +494,6 @@ class THUNDERTIEL_OT_toggle(bpy.types.Operator):
         p.opacity_enabled = not p.opacity_enabled
         preview.show(context, p.opacity_enabled)
         return {'FINISHED'}
-
-# The top-bar bird draws one of these two so its tooltip shows the current state
-# (Python can't change an operator's tooltip title at runtime). Both just toggle.
-class THUNDERTIEL_OT_bird_on(THUNDERTIEL_OT_toggle):
-    bl_idname = "thundertiel.bird_on"
-    bl_label = "ThunderTiel : On"
-    bl_description = "Click to turn ThunderTiel off"
-    bl_options = {'INTERNAL'}
-
-class THUNDERTIEL_OT_bird_off(THUNDERTIEL_OT_toggle):
-    bl_idname = "thundertiel.bird_off"
-    bl_label = "ThunderTiel : Off"
-    bl_description = "Click to turn ThunderTiel on"
-    bl_options = {'INTERNAL'}
 
 class THUNDERTIEL_OT_toggle_keep_models(bpy.types.Operator):
     bl_idname = "wm.thundertiel_toggle_keep_models"  # "wm." prefix: Blender puts shortcuts for WM_OT_* in the Window keymap, so "Assign Shortcut..." works
@@ -559,7 +553,7 @@ def draw(s, c):
             return row
 
         ic = _icons.get("bird_on" if p.opacity_enabled else "bird_off") if _icons else None
-        bird_op = (THUNDERTIEL_OT_bird_on if p.opacity_enabled else THUNDERTIEL_OT_bird_off).bl_idname
+        bird_op = THUNDERTIEL_OT_toggle.bl_idname
         r.separator(factor=EDGE)
         b = icons_row(gap=False)
         if ic:
@@ -609,7 +603,7 @@ def undo_old_magenta_theme():
         print("ThunderTiel: could not reset theme:", e)
 
 addon_keymaps = []
-classes = [ThunderTielProps, THUNDERTIEL_OT_toggle, THUNDERTIEL_OT_bird_on, THUNDERTIEL_OT_bird_off, THUNDERTIEL_OT_toggle_keep_models, THUNDERTIEL_OT_toggle_area, ThunderTielPreferences]
+classes = [ThunderTielProps, THUNDERTIEL_OT_toggle, THUNDERTIEL_OT_toggle_keep_models, THUNDERTIEL_OT_toggle_area, ThunderTielPreferences]
 
 _icons = None
 
