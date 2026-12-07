@@ -28,12 +28,59 @@ function Pick {
   $all = @($mgr.GetSessions() | Where-Object { $_.SourceAppUserModelId -match 'chrome|msedge|firefox|brave|opera|vivaldi' })
   $on = @($all | Where-Object { $_.GetPlaybackInfo().PlaybackStatus -eq 'Playing' })
   if ($on.Count) { $on[0] } elseif ($all.Count) { $all[0] } else { $null } }
+$KeysReady = $false
+function PressKey([string]$title, [string]$key) {
+  # Post the key to the browser window whose title holds the clip title, i.e. the
+  # window where the YouTube tab is the active tab. Posted, so Blender never sees it.
+  if (-not $title) { return $false }
+  if (-not $script:KeysReady) {
+    Add-Type -TypeDefinition @'
+using System; using System.Text; using System.Runtime.InteropServices;
+public static class TTKeys {
+  delegate bool EnumProc(IntPtr h, IntPtr p);
+  [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc f, IntPtr p);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll")] static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+  public static bool Press(string title, char key) {
+    IntPtr found = IntPtr.Zero;
+    string want = title.Length > 40 ? title.Substring(0, 40) : title;
+    EnumWindows((h, p) => {
+      if (!IsWindowVisible(h)) return true;
+      var c = new StringBuilder(256); GetClassName(h, c, 256);
+      string cls = c.ToString();
+      if (cls != "Chrome_WidgetWin_1" && cls != "MozillaWindowClass") return true;
+      var t = new StringBuilder(1024); GetWindowText(h, t, 1024);
+      if (t.ToString().IndexOf(want, StringComparison.OrdinalIgnoreCase) < 0) return true;
+      found = h; return false; }, IntPtr.Zero);
+    if (found == IntPtr.Zero) return false;
+    int vk = char.ToUpper(key), scan = key == 'j' ? 0x24 : 0x26;
+    PostMessage(found, 0x0100, (IntPtr)vk, (IntPtr)(1 | (scan << 16)));                       // WM_KEYDOWN
+    PostMessage(found, 0x0102, (IntPtr)key, (IntPtr)(1 | (scan << 16)));                      // WM_CHAR
+    PostMessage(found, 0x0101, (IntPtr)vk, (IntPtr)unchecked((int)(1 | (scan << 16) | 0xC0000000))); // WM_KEYUP
+    return true; } }
+'@
+    $script:KeysReady = $true }
+  [TTKeys]::Press($title, [char]$key) }
 while ($null -ne ($line = [Console]::In.ReadLine())) {
   $out = @{}
   try {
     $s = Pick
     if ($s) {
-      if ($line -like 'seek *') {
+      if ($line -like 'jump *') {
+        # jump <delta> <target>: seek to target when the clip has a timeline; live streams
+        # have none (or refuse the seek), so press J / L in the browser tab instead.
+        $a = $line.Split(' '); $delta = [double]::Parse($a[1], $inv); $target = [double]::Parse($a[2], $inv)
+        $ok = $false
+        if ($target -ge 0 -and $s.GetPlaybackInfo().Controls.IsPlaybackPositionEnabled) {
+          $ok = Await ($s.TryChangePlaybackPositionAsync([long]($target * 10000000))) ([bool]) }
+        if (-not $ok) {
+          $props = Await ($s.TryGetMediaPropertiesAsync()) $PropsType
+          if (-not (PressKey $props.Title ($(if ($delta -lt 0) { 'j' } else { 'l' })))) {
+            throw 'Live: put the YouTube tab in front in its browser window' }
+        }
+      } elseif ($line -like 'seek *') {
         $sec = [double]::Parse($line.Substring(5), $inv)
         Await ($s.TryChangePlaybackPositionAsync([long]($sec * 10000000))) ([bool]) | Out-Null
       } else {
@@ -185,8 +232,10 @@ JUMP_SEC = 10.0
 
 class _YTJumpOp:
     """Jump back or forward JUMP_SEC seconds, using the same media-session seek as the
-    timeline bar (no keys are pressed). Several quick presses add up, because the
-    position counts from the last jump until the browser reports the new one."""
+    timeline bar. Several quick presses add up, because the position counts from the
+    last jump until the browser reports the new one. Live streams have no timeline in
+    the media session, so there the helper posts YouTube's J / L key straight to the
+    browser window (not a global key press, so Blender does not get it)."""
     step = 0.0
 
     @classmethod
@@ -196,11 +245,11 @@ class _YTJumpOp:
     def execute(self, context):
         global _drag
         pos, end = _position()
-        if not end:
-            return {'CANCELLED'}
-        sec = max(0.0, min(end - 0.5, pos + self.step))
-        _drag = (time.time(), sec)
-        _cmds.put("seek %.2f" % sec)
+        sec = -1.0           # no timeline (live stream): the helper presses J / L instead
+        if end:
+            sec = max(0.0, min(end - 0.5, pos + self.step))
+            _drag = (time.time(), sec)
+        _cmds.put("jump %.2f %.2f" % (self.step, sec))
         return {'FINISHED'}
 
 
