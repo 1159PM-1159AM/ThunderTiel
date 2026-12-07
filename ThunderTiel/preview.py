@@ -13,11 +13,12 @@ import bpy, gpu, blf
 import numpy as np
 from gpu_extras.batch import batch_for_shader
 
-WIDTH = 140          # logo width in pixels at 100% UI scale
+WIDTH = 98           # logo width in pixels at 100% UI scale
 MARGIN = 10          # gap between the panel and the viewport's bottom-right corner
 LEAVE_DIST = 12      # pixels (at 100% UI scale) the mouse may move before the logo hides
-TEXT_SIZE = 14       # "ThunderTiel On/Off" label under the logo, px at 100% UI scale
-TEXT_GAP = 6         # space between the logo and the label
+TEXT_SIZE = 10       # "ThunderTiel : On/Off" label under the logo, px at 100% UI scale
+TEXT_GAP = 4         # space between the logo and the label
+TEXT_CENTER = 0.545  # label centred under the eye (fraction of the logo width), not under the crest
 
 # get_state(kind, area) -> bool, set by __init__: is the bird for this button "on"?
 get_state = None
@@ -76,11 +77,11 @@ def _draw():
         "texCoord": ((0, 0), (1, 0), (1, 1), (0, 1))}).draw(sh)
     gpu.state.blend_set('NONE')
     # Status label centred under the logo, with a shadow so it reads on any background.
-    text = "ThunderTiel On" if _shown["on"] else "ThunderTiel Off"
+    text = "ThunderTiel : On" if _shown["on"] else "ThunderTiel : Off"
     f = 0
     blf.size(f, TEXT_SIZE * s)
     tw = blf.dimensions(f, text)[0]
-    blf.position(f, x + (w - tw) / 2, y - TEXT_GAP * s - TEXT_SIZE * s * 0.8, 0)
+    blf.position(f, x + w * TEXT_CENTER - tw / 2, y - TEXT_GAP * s - TEXT_SIZE * s * 0.8, 0)
     v = 1.0 if _shown["on"] else 0.75
     blf.color(f, v, v, v, 1.0)
     blf.enable(f, blf.SHADOW)
