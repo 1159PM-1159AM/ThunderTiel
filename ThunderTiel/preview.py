@@ -1,30 +1,25 @@
-"""Large bird logo shown while the mouse rests on a bird button.
+"""Bird logo flashed in the 3D Viewport when ThunderTiel is switched on or off.
 
-Python can't put a picture in a Blender tooltip, so we piggyback on it:
-Blender asks the operator for its tooltip text (description) only after the
-mouse has rested on the button for the tooltip delay. At that moment a small
-modal operator starts, draws the logo in the bottom-right corner of the 3D
-Viewport and hides it again once the mouse moves away, a button/key is pressed or the
-window loses focus.
+Clicking the bird (or the shortcut) shows the on/off logo with a
+"ThunderTiel : On/Off" label in the bottom-right corner of the 3D Viewport for
+about a second, then it fades out.
 """
 
-import os
+import os, time
 import bpy, gpu, blf
 import numpy as np
 from gpu_extras.batch import batch_for_shader
 
 WIDTH = 98           # logo width in pixels at 100% UI scale
-MARGIN = 10          # gap between the panel and the viewport's bottom-right corner
-LEAVE_DIST = 12      # pixels (at 100% UI scale) the mouse may move before the logo hides
+MARGIN = 10          # gap between the logo/label and the viewport's bottom-right corner
 TEXT_SIZE = 10       # "ThunderTiel : On/Off" label under the logo, px at 100% UI scale
 TEXT_GAP = 4         # space between the logo and the label
 TEXT_CENTER = 0.545  # label centred under the eye (fraction of the logo width), not under the crest
-
-# get_state(kind, area) -> bool, set by __init__: is the bird for this button "on"?
-get_state = None
+HOLD = 1.0           # seconds fully visible
+FADE = 0.3           # seconds to fade out after that
 
 _cache = {}          # "on"/"off" -> (w, h, Buffer) and ("tex", key) -> GPUTexture
-_shown = {"area": None, "rect": None, "on": True, "handler": None, "pending": False}
+_shown = {"area": None, "rect": None, "on": True, "handler": None, "start": 0.0}
 
 
 def _load(key):
@@ -68,10 +63,15 @@ def _draw():
     x, y, w, h, s = _shown["rect"]
     x -= r.x
     y -= r.y
+    t = time.monotonic() - _shown["start"]
+    alpha = 1.0 if t <= HOLD else max(0.0, 1.0 - (t - HOLD) / FADE)
+    if alpha <= 0.0:
+        return
     gpu.state.blend_set('ALPHA')
-    sh = gpu.shader.from_builtin('IMAGE')
+    sh = gpu.shader.from_builtin('IMAGE_COLOR')
     sh.bind()
     sh.uniform_sampler("image", tex)
+    sh.uniform_float("color", (1.0, 1.0, 1.0, alpha))
     batch_for_shader(sh, 'TRI_FAN', {
         "pos": ((x, y), (x + w, y), (x + w, y + h), (x, y + h)),
         "texCoord": ((0, 0), (1, 0), (1, 1), (0, 1))}).draw(sh)
@@ -83,22 +83,20 @@ def _draw():
     tw = blf.dimensions(f, text)[0]
     blf.position(f, x + w * TEXT_CENTER - tw / 2, y - TEXT_GAP * s - TEXT_SIZE * s * 0.8, 0)
     v = 1.0 if _shown["on"] else 0.75
-    blf.color(f, v, v, v, 1.0)
+    blf.color(f, v, v, v, alpha)
     blf.enable(f, blf.SHADOW)
-    blf.shadow(f, 3, 0.0, 0.0, 0.0, 0.9)
+    blf.shadow(f, 3, 0.0, 0.0, 0.0, 0.9 * alpha)
     blf.shadow_offset(f, 1, -1)
     blf.draw(f, text)
     blf.disable(f, blf.SHADOW)
 
 
-def _place(screen, mx, my, logo_w, logo_h):
-    """Bottom-right corner of the 3D Viewport: the hovered one (bird in an editor
-    header), else the biggest one on screen (top-bar bird). Returns (area, rect)."""
+def _place(screen, area, logo_w, logo_h):
+    """Bottom-right corner of the given editor (bird in an editor header), else
+    of the biggest 3D Viewport on screen (top-bar bird, shortcut). Returns (area, rect)."""
     s = bpy.context.preferences.system.ui_scale
-    hover = next((a for a in screen.areas
-                  if a.x <= mx < a.x + a.width and a.y <= my < a.y + a.height), None)
-    if hover is not None and hover.type in {'VIEW_3D', 'IMAGE_EDITOR'}:
-        area = hover
+    if area is not None and area.type in {'VIEW_3D', 'IMAGE_EDITOR'}:
+        pass
     else:
         cands = [a for a in screen.areas if a.type == 'VIEW_3D'] or \
                 [a for a in screen.areas if a.type not in {'TOPBAR', 'STATUSBAR'}]
@@ -124,6 +122,15 @@ def _place(screen, mx, my, logo_w, logo_h):
     return area, (right - m - w, win.y + m + label, w, h, s)
 
 
+def _tag(area_ptr):
+    if area_ptr is None:
+        return
+    for win in bpy.context.window_manager.windows:
+        for a in win.screen.areas:
+            if a.as_pointer() == area_ptr:
+                a.tag_redraw()
+
+
 def _hide():
     h = _shown["handler"]
     if h is not None:
@@ -133,95 +140,49 @@ def _hide():
             pass
     _shown["handler"] = _shown["rect"] = None
     area_ptr, _shown["area"] = _shown["area"], None
-    if area_ptr is not None:
-        for win in bpy.context.window_manager.windows:
-            for a in win.screen.areas:
-                if a.as_pointer() == area_ptr:
-                    a.tag_redraw()
+    _tag(area_ptr)
 
 
-class THUNDERTIEL_OT_bird_preview(bpy.types.Operator):
-    bl_idname = "wm.thundertiel_bird_preview"
-    bl_label = "ThunderTiel Logo Preview"
-    bl_options = {'INTERNAL'}
-
-    kind: bpy.props.StringProperty(options={'SKIP_SAVE'})
-
-    def invoke(self, context, event):
-        _hide()
-        mx, my = event.mouse_x, event.mouse_y
-        hover = next((a for a in context.screen.areas
-                      if a.x <= mx < a.x + a.width and a.y <= my < a.y + a.height), None)
-        on = bool(get_state(self.kind, hover)) if get_state else True
-        logo = _load("on" if on else "off")
-        if not logo:
-            return {'CANCELLED'}
-        area, rect = _place(context.screen, mx, my, logo[0], logo[1])
-        if area is None:
-            return {'CANCELLED'}
-        space_cls = type(area.spaces.active)
-        try:
-            h = space_cls.draw_handler_add(_draw, (), 'WINDOW', 'POST_PIXEL')
-        except Exception:
-            return {'CANCELLED'}
-        _shown.update(area=area.as_pointer(), rect=rect, on=on, handler=(space_cls, h))
-        area.tag_redraw()
-        self.start = (mx, my)
-        self.dist = LEAVE_DIST * context.preferences.system.ui_scale
-        context.window_manager.modal_handler_add(self)
-        return {'RUNNING_MODAL'}
-
-    def modal(self, context, event):
-        if _shown["rect"] is None:   # hidden from elsewhere (e.g. add-on disabled)
-            return {'FINISHED', 'PASS_THROUGH'}
-        if event.type in {'MOUSEMOVE', 'INBETWEEN_MOUSEMOVE'}:
-            if max(abs(event.mouse_x - self.start[0]), abs(event.mouse_y - self.start[1])) > self.dist:
-                _hide()
-                return {'FINISHED', 'PASS_THROUGH'}
-        elif event.type == 'WINDOW_DEACTIVATE' or (
-                event.value == 'PRESS' and not event.type.startswith(('TIMER', 'NDOF'))):
-            _hide()
-            return {'FINISHED', 'PASS_THROUGH'}
-        return {'PASS_THROUGH'}
-
-    def cancel(self, context):
-        _hide()
-
-
-def request(context, kind):
-    """Called from a bird operator's description(), i.e. when its tooltip is about to show."""
-    if _shown["rect"] is not None or _shown["pending"]:
-        return
-    region = getattr(context, "region", None)
-    if region is not None and region.type == 'TEMPORARY':   # tooltip inside a menu/search popup
-        return
-    win = getattr(context, "window", None)
-    if win is None:
-        return
-    win_ptr = win.as_pointer()
-    _shown["pending"] = True
-
-    def start():
-        _shown["pending"] = False
-        w = next((w for w in bpy.context.window_manager.windows if w.as_pointer() == win_ptr), None)
-        if w is None:
-            return None
-        try:
-            with bpy.context.temp_override(window=w, screen=w.screen):
-                bpy.ops.wm.thundertiel_bird_preview('INVOKE_DEFAULT', kind=kind)
-        except Exception as e:
-            print("ThunderTiel: logo preview failed:", e)
+def _tick():
+    """Redraw during the fade, then remove the logo."""
+    if _shown["rect"] is None:
         return None
+    t = time.monotonic() - _shown["start"]
+    if t >= HOLD + FADE:
+        _hide()
+        return None
+    _tag(_shown["area"])
+    return 1 / 30 if t >= HOLD else HOLD - t
 
-    # Not from inside the tooltip code: run it right after.
-    bpy.app.timers.register(start, first_interval=0.0)
+
+def show(context, on, area=None):
+    """Flash the on/off logo. area: the editor whose header bird was clicked."""
+    try:
+        logo = _load("on" if on else "off")
+        screen = context.window.screen if context.window else context.screen
+        if not logo or screen is None:
+            return
+        _hide()
+        target, rect = _place(screen, area, logo[0], logo[1])
+        if target is None:
+            return
+        space_cls = type(target.spaces.active)
+        h = space_cls.draw_handler_add(_draw, (), 'WINDOW', 'POST_PIXEL')
+        _shown.update(area=target.as_pointer(), rect=rect, on=on, handler=(space_cls, h),
+                      start=time.monotonic())
+        target.tag_redraw()
+        if not bpy.app.timers.is_registered(_tick):
+            bpy.app.timers.register(_tick, first_interval=HOLD)
+    except Exception as e:
+        print("ThunderTiel: logo flash failed:", e)
 
 
 def register():
-    bpy.utils.register_class(THUNDERTIEL_OT_bird_preview)
+    pass
 
 
 def unregister():
+    if bpy.app.timers.is_registered(_tick):
+        bpy.app.timers.unregister(_tick)
     _hide()
     _cache.clear()
-    bpy.utils.unregister_class(THUNDERTIEL_OT_bird_preview)

@@ -478,17 +478,13 @@ class THUNDERTIEL_OT_toggle(bpy.types.Operator):
     bl_label = "Toggle See-through Viewport"
     bl_description = "Toggle see-through 3D Viewport and Image Editor on/off"
 
-    @classmethod
-    def description(cls, context, properties):
-        preview.request(context, 'TOPBAR')   # mouse rests on the bird: show the big logo
-        return cls.bl_description
-
     def execute(self, context):
         if not SUPPORTED:
             self.report({'WARNING'}, "ThunderTiel works on Windows only")
             return {'CANCELLED'}
         p = context.window_manager.thundertiel_props
         p.opacity_enabled = not p.opacity_enabled
+        preview.show(context, p.opacity_enabled)
         return {'FINISHED'}
 
 class THUNDERTIEL_OT_toggle_keep_models(bpy.types.Operator):
@@ -506,11 +502,6 @@ class THUNDERTIEL_OT_toggle_area(bpy.types.Operator):
     bl_description = "Turn see-through on or off for this area only"
 
     @classmethod
-    def description(cls, context, properties):
-        preview.request(context, 'AREA')
-        return cls.bl_description
-
-    @classmethod
     def poll(cls, context):
         return context.area is not None and context.area.type in AREA_TYPES
 
@@ -521,6 +512,7 @@ class THUNDERTIEL_OT_toggle_area(bpy.types.Operator):
             off.discard(k)
         else:
             off.add(k)
+        preview.show(context, k not in off, context.area)
         context.area.tag_redraw()
         return {'FINISHED'}
 
@@ -601,13 +593,6 @@ def undo_old_magenta_theme():
     except Exception as e:
         print("ThunderTiel: could not reset theme:", e)
 
-def bird_state(kind, area):
-    """Which logo the big preview shows: the same as the bird button under the mouse."""
-    p = bpy.context.window_manager.thundertiel_props
-    if kind == 'AREA':
-        return p.opacity_enabled and (area is None or area.as_pointer() not in _state["areas_off"])
-    return p.opacity_enabled
-
 addon_keymaps = []
 classes = [ThunderTielProps, THUNDERTIEL_OT_toggle, THUNDERTIEL_OT_toggle_keep_models, THUNDERTIEL_OT_toggle_area, ThunderTielPreferences]
 
@@ -635,7 +620,6 @@ def register():
     for cls in classes:
         bpy.utils.register_class(cls)
     updater.register()
-    preview.get_state = bird_state
     preview.register()
     bpy.types.WindowManager.thundertiel_props = bpy.props.PointerProperty(type=ThunderTielProps)
     bpy.types.TOPBAR_HT_upper_bar.append(draw)
