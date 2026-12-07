@@ -19,11 +19,11 @@ Add-Type -AssemblyName System.Runtime.WindowsRuntime
 $asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
   $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and
   $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]
-function Await($op, [Type]$t) {
-  $task = $asTask.MakeGenericMethod($t).Invoke($null, @($op)); $task.Wait(-1) | Out-Null; $task.Result }
-$M = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager, Windows.Media.Control, ContentType=WindowsRuntime]
-$P = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties, Windows.Media.Control, ContentType=WindowsRuntime]
-$mgr = Await ($M::RequestAsync()) $M
+function Await($op, [Type]$resultType) {
+  $task = $asTask.MakeGenericMethod($resultType).Invoke($null, @($op)); $task.Wait(-1) | Out-Null; $task.Result }
+$MgrType = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager, Windows.Media.Control, ContentType=WindowsRuntime]
+$PropsType = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties, Windows.Media.Control, ContentType=WindowsRuntime]
+$mgr = Await ($MgrType::RequestAsync()) $MgrType
 function Pick {
   $all = @($mgr.GetSessions() | Where-Object { $_.SourceAppUserModelId -match 'chrome|msedge|firefox|brave|opera|vivaldi' })
   $on = @($all | Where-Object { $_.GetPlaybackInfo().PlaybackStatus -eq 'Playing' })
@@ -44,13 +44,13 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
         }
       }
       if ($line -ne 'poll') { Start-Sleep -Milliseconds 300 }
-      $p = Await ($s.TryGetMediaPropertiesAsync()) $P
+      $props = Await ($s.TryGetMediaPropertiesAsync()) $PropsType
       $playing = $s.GetPlaybackInfo().PlaybackStatus -eq 'Playing'
-      $t = $s.GetTimelineProperties()
-      $pos = $t.Position.TotalSeconds
-      if ($playing -and $t.LastUpdatedTime.Year -gt 2000) { $pos += ([DateTimeOffset]::Now - $t.LastUpdatedTime).TotalSeconds }
-      $out = @{ title = $p.Title; artist = $p.Artist; playing = $playing;
-                pos = [Math]::Round($pos, 2); end = [Math]::Round($t.EndTime.TotalSeconds, 2) }
+      $tl = $s.GetTimelineProperties()
+      $pos = $tl.Position.TotalSeconds
+      if ($playing -and $tl.LastUpdatedTime.Year -gt 2000) { $pos += ([DateTimeOffset]::Now - $tl.LastUpdatedTime).TotalSeconds }
+      $out = @{ title = $props.Title; artist = $props.Artist; playing = $playing;
+                pos = [Math]::Round($pos, 2); end = [Math]::Round($tl.EndTime.TotalSeconds, 2) }
     }
   } catch { $out = @{ error = $_.Exception.Message } }
   [Console]::Out.WriteLine(($out | ConvertTo-Json -Compress)); [Console]::Out.Flush()
