@@ -176,7 +176,6 @@ _state = {"hwnd": None, "handler": None, "timer_on": False,
           "rects": {},      # region ptr -> (sx, sy, w, h) screen rect, written by main thread
           "frames": {},     # region ptr -> [float32 array, serial], written by capture thread
           "uploaded": {},   # region ptr -> (serial, GPUTexture), main thread only
-          "paused": False,  # True while Blender is shown to screenshots (Snipaste): keep the last frame
           "thread": None, "stop": None, "lock": threading.Lock()}
 
 
@@ -190,8 +189,6 @@ def capture_loop(stop):
     grabbers, bgra, serial, last_rects = {}, {}, 0, {}
     try:
         while not stop.wait(1.0 / CAPTURE_FPS):
-            if _state["paused"]:
-                continue          # Blender is visible to capture now: grabbing would show Blender itself
             with _state["lock"]:
                 rects = dict(_state["rects"])
             if not rects:
@@ -511,13 +508,13 @@ class THUNDERTIEL_OT_snipaste(bpy.types.Operator):
     bl_idname = "wm.thundertiel_snipaste"  # "wm." prefix: right-click "Assign Shortcut" works
     bl_label = "Screenshot with Snipaste"
     bl_description = ("Start a Snipaste screenshot that includes Blender. "
-                      "While ThunderTiel is on, Blender is shown to screenshots for a moment, then hidden again")
+                      "While ThunderTiel is on, it is switched off for the screenshot and back on after")
 
     def execute(self, context):
         if not SUPPORTED:
             self.report({'WARNING'}, "ThunderTiel works on Windows only")
             return {'CANCELLED'}
-        err = snip.start(_state, set_capture_excluded)
+        err = snip.start(context.window_manager.thundertiel_props)
         if err:
             self.report({'WARNING'}, err)
             return {'CANCELLED'}
@@ -670,7 +667,7 @@ def register():
         addon_keymaps.append((km, kmi))
 
 def unregister():
-    snip.cancel(_state, set_capture_excluded)
+    snip.cancel()
     free_icons()
     set_enabled(False)
     bpy.types.TOPBAR_HT_upper_bar.remove(draw)

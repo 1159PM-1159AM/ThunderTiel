@@ -2,10 +2,10 @@
 
 ThunderTiel hides Blender from screen capture (WDA_EXCLUDEFROMCAPTURE), so a
 Snipaste screenshot only shows what is behind Blender. Here Blender itself
-starts the screenshot: it pauses the background capture (the viewport keeps
-the last frame), shows its windows to capture again, tells Snipaste to start
-a snip with its command line ("Snipaste.exe snip"), and hides the windows
-again once Snipaste's snip overlay is up (Snipaste grabs the screen first).
+starts the screenshot: it switches ThunderTiel off (Blender shows normally,
+without the see-through background), tells Snipaste to start a snip with its
+command line ("Snipaste.exe snip"), and switches ThunderTiel back on once
+Snipaste's snip overlay is up (Snipaste grabs the screen first).
 
 No keyboard hooks: the shortcut is a normal Blender shortcut, so it only works
 while Blender has focus.
@@ -13,9 +13,9 @@ while Blender has focus.
 
 import bpy, os, sys, time, subprocess
 
-WAIT_SHOW = 0.12     # s after un-hiding Blender before Snipaste grabs the screen
-WAIT_AFTER = 0.25    # s after Snipaste's overlay appears before hiding Blender again
-TIMEOUT = 4.0        # s: hide Blender again even if no overlay was seen
+WAIT_SHOW = 0.15     # s after switching off (Blender redraws) before Snipaste grabs the screen
+WAIT_AFTER = 0.25    # s after Snipaste's overlay appears before switching back on
+TIMEOUT = 4.0        # s: switch back on even if no overlay was seen
 
 _job = {}
 
@@ -98,22 +98,22 @@ def _run(exe):
                      creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
-def start(state, set_excluded):
+def _props():
+    return getattr(bpy.context.window_manager, "thundertiel_props", None)
+
+
+def start(props):
     """Start a snip. Returns an error message, or '' on success."""
     exe = find_snipaste()
     if not exe:
         return "Snipaste not found: start Snipaste, or set its path in ThunderTiel preferences"
     if _job:
         return ""                     # one already in progress
-    hidden = [h for h in state["excluded"]]
-    if not hidden:                    # ThunderTiel is off: Blender is already visible
+    if not props.opacity_enabled:     # already off: Blender is visible to capture
         _run(exe)
         return ""
-    state["paused"] = True
-    for h in hidden:
-        set_excluded(h, False)
-    _job.update(state=state, set_excluded=set_excluded, exe=exe, hwnds=hidden,
-                t0=time.monotonic(), seen=None, launched=False)
+    props.opacity_enabled = False     # un-hides Blender, drops the see-through background
+    _job.update(exe=exe, t0=time.monotonic(), seen=None, launched=False)
     bpy.app.timers.register(_tick, first_interval=WAIT_SHOW)
     return ""
 
@@ -143,16 +143,13 @@ def _tick():
 
 
 def _finish():
-    state, set_excluded = _job["state"], _job["set_excluded"]
-    for h in _job["hwnds"]:
-        if h in state["excluded"]:    # still on: hide again
-            set_excluded(h, True)
-    state["paused"] = False
     _job.clear()
+    p = _props()
+    if p is not None and not p.opacity_enabled:
+        p.opacity_enabled = True      # back on
 
 
-def cancel(state, set_excluded):
-    if _job:
-        _finish()
+def cancel():
+    _job.clear()
     if bpy.app.timers.is_registered(_tick):
         bpy.app.timers.unregister(_tick)
