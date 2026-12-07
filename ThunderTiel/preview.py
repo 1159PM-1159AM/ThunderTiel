@@ -3,8 +3,8 @@
 Python can't put a picture in a Blender tooltip, so we piggyback on it:
 Blender asks the operator for its tooltip text (description) only after the
 mouse has rested on the button for the tooltip delay. At that moment a small
-modal operator starts, draws the big logo in the editor below the button and
-hides it again once the mouse moves away, a button/key is pressed or the
+modal operator starts, draws the logo in the bottom-right corner of the 3D
+Viewport and hides it again once the mouse moves away, a button/key is pressed or the
 window loses focus.
 """
 
@@ -13,7 +13,8 @@ import bpy, gpu
 import numpy as np
 from gpu_extras.batch import batch_for_shader
 
-WIDTH = 248          # logo width in pixels at 100% UI scale (files are 496 px wide)
+WIDTH = 140          # logo width in pixels at 100% UI scale
+MARGIN = 10          # gap between the panel and the viewport's bottom-right corner
 LEAVE_DIST = 12      # pixels (at 100% UI scale) the mouse may move before the logo hides
 PAD = 10             # padding of the dark panel around the logo
 
@@ -85,50 +86,37 @@ def _draw():
     gpu.state.blend_set('NONE')
 
 
-def _tooltip_drop():
-    """How far below the mouse Blender's text tooltip ends (it's always drawn on
-    top, so the logo has to stay clear of it): button half height + gap + lines."""
-    lines = 3 + (1 if bpy.context.preferences.view.show_tooltips_python else 0)
-    return (16 + lines * 18 + 20) * bpy.context.preferences.system.ui_scale
-
-
-def _fit(band, mx, logo_w, logo_h, s):
-    """Biggest logo rect (x, y, w, h, pad) inside band = (x0, y0, x1, y1), near mouse x, at its top."""
+def _place(screen, mx, my, logo_w, logo_h):
+    """Bottom-right corner of the 3D Viewport: the hovered one (bird in an editor
+    header), else the biggest one on screen (top-bar bird). Returns (area, rect)."""
+    s = bpy.context.preferences.system.ui_scale
     pad = PAD * s
-    m = pad + 4 * s
-    x0, y0, x1, y1 = band
+    hover = next((a for a in screen.areas
+                  if a.x <= mx < a.x + a.width and a.y <= my < a.y + a.height), None)
+    if hover is not None and hover.type in {'VIEW_3D', 'IMAGE_EDITOR'}:
+        area = hover
+    else:
+        cands = [a for a in screen.areas if a.type == 'VIEW_3D'] or \
+                [a for a in screen.areas if a.type not in {'TOPBAR', 'STATUSBAR'}]
+        area = max(cands, key=lambda a: a.width * a.height, default=None)
+    if area is None:
+        return None, None
+    win = next((r for r in area.regions if r.type == 'WINDOW'), None)
+    if win is None:
+        return None, None
+    right = win.x + win.width
+    # Keep clear of an open sidebar (N panel) drawn over the viewport.
+    for r in area.regions:
+        if r.type == 'UI' and r.width > 1 and r.x + r.width >= right - 1 and r.x > win.x:
+            right = min(right, r.x)
     w = WIDTH * s
     h = w * logo_h / logo_w
-    k = min(1.0, (x1 - x0 - 2 * m) / w, (y1 - y0 - 2 * m) / h)
+    m = pad + MARGIN * s
+    k = min(1.0, (right - win.x - 2 * m) / w, (win.height - 2 * m) / h)
     if k <= 0.25:
-        return None
+        return None, None
     w, h = w * k, h * k
-    x = min(max(mx - w / 2, x0 + m), x1 - w - m)
-    return (x, y1 - m - h, w, h, pad)
-
-
-def _place(screen, mx, my, logo_w, logo_h):
-    """Pick the editor, under the mouse column, where the logo can be biggest
-    without going under the text tooltip. Returns (area, rect) or (None, None)."""
-    s = bpy.context.preferences.system.ui_scale
-    tip_bottom = my - _tooltip_drop()
-    best = (None, None)
-    areas = sorted(screen.areas, key=lambda a: not (a.y <= my < a.y + a.height))  # hovered editor first
-    for a in areas:
-        if a.type in {'TOPBAR', 'STATUSBAR'} or not (a.x <= mx < a.x + a.width):
-            continue
-        r = next((r for r in a.regions if r.type == 'WINDOW'), None)
-        if r is None:
-            continue
-        bands = [(r.x, r.y, r.x + r.width, min(r.y + r.height, tip_bottom))]
-        if a.y <= my < a.y + a.height:
-            # Header at the bottom of the editor: room above the mouse.
-            bands.append((r.x, max(r.y, my + 24 * s), r.x + r.width, r.y + r.height))
-        for band in bands:
-            rect = _fit(band, mx, logo_w, logo_h, s)
-            if rect and (best[1] is None or rect[2] > best[1][2] + 1):
-                best = (a, rect)
-    return best
+    return area, (right - m - w, win.y + m, w, h, pad)
 
 
 def _hide():
