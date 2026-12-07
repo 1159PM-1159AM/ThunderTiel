@@ -106,11 +106,7 @@ def _place(screen, area, logo_w, logo_h):
     win = next((r for r in area.regions if r.type == 'WINDOW'), None)
     if win is None:
         return None, None
-    right = win.x + win.width
-    # Keep clear of an open sidebar (N panel) drawn over the viewport.
-    for r in area.regions:
-        if r.type == 'UI' and r.width > 1 and r.x + r.width >= right - 1 and r.x > win.x:
-            right = min(right, r.x)
+    right = win.x + win.width   # stays in the corner even with the N panel open
     w = WIDTH * s
     h = w * logo_h / logo_w
     m = MARGIN * s
