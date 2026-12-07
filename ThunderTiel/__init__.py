@@ -487,10 +487,24 @@ class THUNDERTIEL_OT_toggle(bpy.types.Operator):
         preview.show(context, p.opacity_enabled)
         return {'FINISHED'}
 
+# The top-bar bird draws one of these two so its tooltip shows the current state
+# (Python can't change an operator's tooltip title at runtime). Both just toggle.
+class THUNDERTIEL_OT_bird_on(THUNDERTIEL_OT_toggle):
+    bl_idname = "thundertiel.bird_on"
+    bl_label = "ThunderTiel : On"
+    bl_description = "Click to turn ThunderTiel off"
+    bl_options = {'INTERNAL'}
+
+class THUNDERTIEL_OT_bird_off(THUNDERTIEL_OT_toggle):
+    bl_idname = "thundertiel.bird_off"
+    bl_label = "ThunderTiel : Off"
+    bl_description = "Click to turn ThunderTiel on"
+    bl_options = {'INTERNAL'}
+
 class THUNDERTIEL_OT_toggle_keep_models(bpy.types.Operator):
     bl_idname = "wm.thundertiel_toggle_keep_models"  # "wm." prefix: Blender puts shortcuts for WM_OT_* in the Window keymap, so "Assign Shortcut..." works
-    bl_label = "Toggle Keep Models Opaque"
-    bl_description = "Only the empty background is see-through; models stay fully visible"
+    bl_label = "Hide / Unhide models"
+    bl_description = "Fade models with the see-through background, or keep them fully visible"
     def execute(self, context):
         p = context.window_manager.thundertiel_props
         p.keep_models = not p.keep_models
@@ -545,12 +559,13 @@ def draw(s, c):
             return row
 
         ic = _icons.get("bird_on" if p.opacity_enabled else "bird_off") if _icons else None
+        bird_op = (THUNDERTIEL_OT_bird_on if p.opacity_enabled else THUNDERTIEL_OT_bird_off).bl_idname
         r.separator(factor=EDGE)
         b = icons_row(gap=False)
         if ic:
-            b.operator(THUNDERTIEL_OT_toggle.bl_idname, text="", icon_value=ic.icon_id, emboss=False, depress=p.opacity_enabled)
+            b.operator(bird_op, text="", icon_value=ic.icon_id, emboss=False, depress=p.opacity_enabled)
         else:
-            b.operator(THUNDERTIEL_OT_toggle.bl_idname, text="", icon='GHOST_ENABLED' if p.opacity_enabled else 'GHOST_DISABLED', emboss=False, depress=p.opacity_enabled)
+            b.operator(bird_op, text="", icon='GHOST_ENABLED' if p.opacity_enabled else 'GHOST_DISABLED', emboss=False, depress=p.opacity_enabled)
         if p.expanded:
             r.separator(factor=GAP)
             sub = r.row(align=True)
@@ -594,7 +609,7 @@ def undo_old_magenta_theme():
         print("ThunderTiel: could not reset theme:", e)
 
 addon_keymaps = []
-classes = [ThunderTielProps, THUNDERTIEL_OT_toggle, THUNDERTIEL_OT_toggle_keep_models, THUNDERTIEL_OT_toggle_area, ThunderTielPreferences]
+classes = [ThunderTielProps, THUNDERTIEL_OT_toggle, THUNDERTIEL_OT_bird_on, THUNDERTIEL_OT_bird_off, THUNDERTIEL_OT_toggle_keep_models, THUNDERTIEL_OT_toggle_area, ThunderTielPreferences]
 
 _icons = None
 
