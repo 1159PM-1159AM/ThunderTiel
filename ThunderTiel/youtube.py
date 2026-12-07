@@ -1,4 +1,4 @@
-# YouTube remote for the 3D Viewport sidebar (N panel, "YouTube" tab).
+# YouTube remote: prev / play-pause / next / stop in the 3D Viewport header.
 #
 # Nothing to install. A hidden Windows PowerShell process talks to the Windows media
 # session (SMTC, GlobalSystemMediaTransportControlsSessionManager) and controls the
@@ -97,7 +97,7 @@ def _worker():
 
 class THUNDERTIEL_OT_yt(bpy.types.Operator):
     bl_idname = "thundertiel.yt"
-    bl_label = "YouTube Control"
+    bl_label = "YouTube"
     bl_description = "Control the YouTube tab playing in the browser"
     action: bpy.props.EnumProperty(items=[(k, k, "") for k in ACTIONS])
 
@@ -105,40 +105,46 @@ class THUNDERTIEL_OT_yt(bpy.types.Operator):
     def poll(cls, context):
         return SUPPORTED
 
+    @classmethod
+    def description(cls, context, props):
+        names = {"play_pause": "Play / Pause", "next": "Next", "prev": "Previous", "stop": "Stop"}
+        with _lock:
+            s, err = dict(_state), _failed or _state.get("error", "")
+        song = " - ".join(x for x in (s.get("title"), s.get("artist")) if x)
+        return "YouTube: %s\n%s" % (names.get(props.action, ""),
+                                     err or song or "Nothing playing in the browser")
+
     def execute(self, context):
         _cmds.put(self.action)
         return {'FINISHED'}
 
 
-class THUNDERTIEL_PT_youtube(bpy.types.Panel):
-    bl_space_type = 'VIEW_3D'
-    bl_region_type = 'UI'
-    bl_category = "YouTube"
-    bl_label = "YouTube"
+def draw_buttons(layout):
+    with _lock:
+        playing = bool(_state.get("playing"))
+    r = layout.row(align=True)
+    op = THUNDERTIEL_OT_yt.bl_idname
+    r.operator(op, text="", icon='PREV_KEYFRAME').action = "prev"
+    r.operator(op, text="", icon='PAUSE' if playing else 'PLAY').action = "play_pause"
+    r.operator(op, text="", icon='NEXT_KEYFRAME').action = "next"
+    r.operator(op, text="", icon=_STOP_ICON).action = "stop"
 
-    def draw(self, context):
-        L = self.layout
-        if not SUPPORTED:
-            L.label(text="Windows only", icon='ERROR')
-            return
-        with _lock:
-            s, err = dict(_state), _failed or _state.get("error", "")
-        if err:
-            L.label(text=err, icon='ERROR')
-        elif s.get("title"):
-            col = L.column(align=True)
-            col.label(text=s["title"], icon='PLAY_SOUND')
-            if s.get("artist"):
-                col.label(text=s["artist"])
-        else:
-            L.label(text="Play YouTube in your browser", icon='INFO')
-        r = L.row(align=True)
-        r.scale_y = 1.4
-        op = THUNDERTIEL_OT_yt.bl_idname
-        r.operator(op, text="", icon='PREV_KEYFRAME').action = "prev"
-        r.operator(op, text="", icon='PAUSE' if s.get("playing") else 'PLAY').action = "play_pause"
-        r.operator(op, text="", icon='NEXT_KEYFRAME').action = "next"
-        r.operator(op, text="", icon=_STOP_ICON).action = "stop"
+
+# The buttons go in the middle of the 3D Viewport header, right after the transform
+# settings (orientation / pivot / snap / proportional), which Blender draws between
+# two spacers. Modes without those settings there (sculpt, paint) show no buttons.
+# If a Blender version has no draw_xform_template, they go at the right end instead.
+_orig_xform = None
+
+def _xform_with_buttons(layout, context):
+    _orig_xform(layout, context)
+    if context.region and context.region.type == 'HEADER':
+        layout.separator(factor=2)
+        draw_buttons(layout)
+
+def _header_fallback(self, context):
+    if _orig_xform is None:
+        draw_buttons(self.layout)
 
 
 def _icon_or(name, fallback):
@@ -152,7 +158,7 @@ _STOP_ICON = 'X'
 
 
 def _tick():
-    """Redraw the sidebar when the song or play state changes."""
+    """Redraw the 3D Viewport headers when the song or play state changes."""
     global _changed
     with _lock:
         dirty, _changed = _changed, False
@@ -161,19 +167,25 @@ def _tick():
             for a in w.screen.areas:
                 if a.type == 'VIEW_3D':
                     for reg in a.regions:
-                        if reg.type == 'UI':
+                        if reg.type == 'HEADER':
                             reg.tag_redraw()
     return 0.5
 
 
-classes = [THUNDERTIEL_OT_yt, THUNDERTIEL_PT_youtube]
+classes = [THUNDERTIEL_OT_yt]
 
 
 def register():
-    global _STOP_ICON, _thread
+    global _STOP_ICON, _thread, _orig_xform
     _STOP_ICON = _icon_or('SNAP_FACE', 'X')   # a filled square, if this Blender has it
     for c in classes:
         bpy.utils.register_class(c)
+    H = bpy.types.VIEW3D_HT_header
+    if callable(getattr(H, "draw_xform_template", None)):
+        _orig_xform = H.draw_xform_template
+        H.draw_xform_template = staticmethod(_xform_with_buttons)
+    else:
+        H.append(_header_fallback)
     if SUPPORTED:
         _stop.clear()
         _thread = threading.Thread(target=_worker, daemon=True)
@@ -182,6 +194,13 @@ def register():
 
 
 def unregister():
+    global _orig_xform
+    H = bpy.types.VIEW3D_HT_header
+    if _orig_xform is not None:
+        H.draw_xform_template = staticmethod(_orig_xform)
+        _orig_xform = None
+    else:
+        H.remove(_header_fallback)
     if bpy.app.timers.is_registered(_tick):
         bpy.app.timers.unregister(_tick)
     _stop.set()
