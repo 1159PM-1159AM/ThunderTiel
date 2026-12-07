@@ -1,18 +1,20 @@
-# YouTube remote: prev / play-pause / next / stop in the 3D Viewport header.
+# YouTube remote in the 3D Viewport header: a seekable timeline bar, prev / play-pause /
+# next buttons and the song or clip name.
 #
 # Nothing to install. A hidden Windows PowerShell process talks to the Windows media
 # session (SMTC, GlobalSystemMediaTransportControlsSessionManager) and controls the
 # browser's session directly (Chrome, Edge, Firefox...). No keys are pressed, so
-# Blender and other apps never see the commands. It also reports the song name.
+# Blender and other apps never see the commands.
 
 import bpy, sys, json, base64, threading, queue, subprocess, time
 
 SUPPORTED = sys.platform == "win32"
-ACTIONS = ("play_pause", "next", "prev", "stop")
+ACTIONS = ("play_pause", "next", "prev")
 
 _PS = r"""
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
+$inv = [Globalization.CultureInfo]::InvariantCulture
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
 $asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
   $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and
@@ -31,15 +33,24 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
   try {
     $s = Pick
     if ($s) {
-      switch ($line) {
-        'play_pause' { Await ($s.TryTogglePlayPauseAsync()) ([bool]) | Out-Null }
-        'next'       { Await ($s.TrySkipNextAsync()) ([bool]) | Out-Null }
-        'prev'       { Await ($s.TrySkipPreviousAsync()) ([bool]) | Out-Null }
-        'stop'       { if (-not (Await ($s.TryStopAsync()) ([bool]))) { Await ($s.TryPauseAsync()) ([bool]) | Out-Null } }
+      if ($line -like 'seek *') {
+        $sec = [double]::Parse($line.Substring(5), $inv)
+        Await ($s.TryChangePlaybackPositionAsync([long]($sec * 10000000))) ([bool]) | Out-Null
+      } else {
+        switch ($line) {
+          'play_pause' { Await ($s.TryTogglePlayPauseAsync()) ([bool]) | Out-Null }
+          'next'       { Await ($s.TrySkipNextAsync()) ([bool]) | Out-Null }
+          'prev'       { Await ($s.TrySkipPreviousAsync()) ([bool]) | Out-Null }
+        }
       }
       if ($line -ne 'poll') { Start-Sleep -Milliseconds 300 }
       $p = Await ($s.TryGetMediaPropertiesAsync()) $P
-      $out = @{ title = $p.Title; artist = $p.Artist; playing = ($s.GetPlaybackInfo().PlaybackStatus -eq 'Playing') }
+      $playing = $s.GetPlaybackInfo().PlaybackStatus -eq 'Playing'
+      $t = $s.GetTimelineProperties()
+      $pos = $t.Position.TotalSeconds
+      if ($playing -and $t.LastUpdatedTime.Year -gt 2000) { $pos += ([DateTimeOffset]::Now - $t.LastUpdatedTime).TotalSeconds }
+      $out = @{ title = $p.Title; artist = $p.Artist; playing = $playing;
+                pos = [Math]::Round($pos, 2); end = [Math]::Round($t.EndTime.TotalSeconds, 2) }
     }
   } catch { $out = @{ error = $_.Exception.Message } }
   [Console]::Out.WriteLine(($out | ConvertTo-Json -Compress)); [Console]::Out.Flush()
@@ -47,16 +58,36 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
 """
 
 _cmds = queue.Queue()
-_state = {}          # last report: title, artist, playing / error
+_state = {}          # last report: title, artist, playing, pos, end / error
+_got = 0.0           # time.time() of the last report, to move the bar between reports
 _failed = ""         # why the helper could not start
 _lock = threading.Lock()
 _changed = False
 _stop = threading.Event()
 _thread = None
+_drag = (0.0, -1.0)  # (time of the last drag, seconds) so the bar follows the mouse
+
+
+def _next_cmd():
+    """Wait up to 1 s for a command; of several queued seeks only the last is sent."""
+    try:
+        cmd = _cmds.get(timeout=1.0)
+    except queue.Empty:
+        return "poll"
+    while cmd.startswith("seek "):
+        try:
+            nxt = _cmds.get_nowait()
+        except queue.Empty:
+            break
+        if not nxt.startswith("seek "):
+            _cmds.put(nxt)   # order vs. a button press hardly matters here
+            break
+        cmd = nxt
+    return cmd
 
 
 def _worker():
-    global _failed, _changed
+    global _failed, _changed, _got
     proc, fails = None, 0
     enc = base64.b64encode(_PS.encode("utf-16-le")).decode()
     while not _stop.is_set():
@@ -67,10 +98,7 @@ def _worker():
                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                     creationflags=0x08000000,  # CREATE_NO_WINDOW
                     encoding="utf-8", errors="replace", bufsize=1)
-            try:
-                cmd = _cmds.get(timeout=1.0)
-            except queue.Empty:
-                cmd = "poll"
+            cmd = _next_cmd()
             proc.stdin.write(cmd + "\n")
             proc.stdin.flush()
             line = proc.stdout.readline()
@@ -79,8 +107,8 @@ def _worker():
             data = json.loads(line)
             fails = 0
             with _lock:
-                if data != _state or _failed:
-                    _state.clear(); _state.update(data); _failed = ""; _changed = True
+                _state.clear(); _state.update(data); _got = time.time()
+                _failed, _changed = "", True
         except Exception as e:
             fails += 1
             with _lock:
@@ -95,6 +123,38 @@ def _worker():
         except Exception: pass
 
 
+def _position():
+    """(seconds now, length) with the bar moving smoothly between reports."""
+    with _lock:
+        s, got = dict(_state), _got
+    end = float(s.get("end") or 0)
+    t, v = _drag
+    if time.time() - t < 1.5:
+        return v, end
+    pos = float(s.get("pos") or 0)
+    if s.get("playing"):
+        pos += time.time() - got
+    return (min(pos, end) if end else pos), end
+
+
+def _fmt(sec):
+    sec = max(0, int(sec))
+    return "%d:%02d" % (sec // 60, sec % 60)
+
+
+def _get_pct(self):
+    pos, end = _position()
+    return 100.0 * pos / end if end else 0.0
+
+def _set_pct(self, value):
+    global _drag
+    _, end = _position()
+    if end:
+        sec = end * max(0.0, min(100.0, value)) / 100.0
+        _drag = (time.time(), sec)
+        _cmds.put("seek %.2f" % sec)
+
+
 class THUNDERTIEL_OT_yt(bpy.types.Operator):
     bl_idname = "thundertiel.yt"
     bl_label = "YouTube"
@@ -107,61 +167,67 @@ class THUNDERTIEL_OT_yt(bpy.types.Operator):
 
     @classmethod
     def description(cls, context, props):
-        names = {"play_pause": "Play / Pause", "next": "Next", "prev": "Previous", "stop": "Stop"}
-        with _lock:
-            s, err = dict(_state), _failed or _state.get("error", "")
-        song = " - ".join(x for x in (s.get("title"), s.get("artist")) if x)
-        return "YouTube: %s\n%s" % (names.get(props.action, ""),
-                                     err or song or "Nothing playing in the browser")
+        names = {"play_pause": "Play / Pause", "next": "Next", "prev": "Previous"}
+        return "YouTube: " + names.get(props.action, "")
 
     def execute(self, context):
         _cmds.put(self.action)
         return {'FINISHED'}
 
 
-def draw_buttons(layout):
+def draw_controls(layout):
     with _lock:
-        playing = bool(_state.get("playing"))
+        s, err = dict(_state), _failed or _state.get("error", "")
+    pos, end = _position()
+
+    # timeline bar (drag to seek); the time is shown inside the bar
+    bar = layout.row(align=True)
+    bar.ui_units_x = 8
+    bar.enabled = SUPPORTED and end > 0
+    bar.prop(bpy.context.window_manager, "thundertiel_yt_pos", slider=True,
+             text="%s / %s" % (_fmt(pos), _fmt(end)) if end else "-:--")
+
+    layout.separator(factor=1.5)
     r = layout.row(align=True)
     op = THUNDERTIEL_OT_yt.bl_idname
     r.operator(op, text="", icon='PREV_KEYFRAME').action = "prev"
-    r.operator(op, text="", icon='PAUSE' if playing else 'PLAY').action = "play_pause"
+    r.operator(op, text="", icon='PAUSE' if s.get("playing") else 'PLAY').action = "play_pause"
     r.operator(op, text="", icon='NEXT_KEYFRAME').action = "next"
-    r.operator(op, text="", icon=_STOP_ICON).action = "stop"
+
+    layout.separator(factor=1.5)
+    name = layout.row()
+    name.ui_units_x = 9
+    if err:
+        name.alert = True
+        name.label(text=err)
+    else:
+        song = " - ".join(x for x in (s.get("title"), s.get("artist")) if x)
+        name.label(text=song or "Nothing playing")
 
 
-# The buttons go in the middle of the 3D Viewport header, right after the transform
+# The controls go in the middle of the 3D Viewport header, right after the transform
 # settings (orientation / pivot / snap / proportional), which Blender draws between
-# two spacers. Modes without those settings there (sculpt, paint) show no buttons.
+# two spacers. Modes without those settings there (sculpt, paint) show no controls.
 # If a Blender version has no draw_xform_template, they go at the right end instead.
 _orig_xform = None
 
-def _xform_with_buttons(layout, context):
+def _xform_with_controls(layout, context):
     _orig_xform(layout, context)
     if context.region and context.region.type == 'HEADER':
         layout.separator(factor=2)
-        draw_buttons(layout)
+        draw_controls(layout)
 
 def _header_fallback(self, context):
     if _orig_xform is None:
-        draw_buttons(self.layout)
-
-
-def _icon_or(name, fallback):
-    try:
-        ok = name in bpy.types.UILayout.bl_rna.functions["label"].parameters["icon"].enum_items.keys()
-    except Exception:
-        ok = False
-    return name if ok else fallback
-
-_STOP_ICON = 'X'
+        draw_controls(self.layout)
 
 
 def _tick():
-    """Redraw the 3D Viewport headers when the song or play state changes."""
+    """Redraw the 3D Viewport headers on news, and twice a second while playing."""
     global _changed
     with _lock:
-        dirty, _changed = _changed, False
+        dirty = _changed or bool(_state.get("playing"))
+        _changed = False
     if dirty:
         for w in bpy.context.window_manager.windows:
             for a in w.screen.areas:
@@ -176,14 +242,16 @@ classes = [THUNDERTIEL_OT_yt]
 
 
 def register():
-    global _STOP_ICON, _thread, _orig_xform
-    _STOP_ICON = _icon_or('SNAP_FACE', 'X')   # a filled square, if this Blender has it
+    global _thread, _orig_xform
     for c in classes:
         bpy.utils.register_class(c)
+    bpy.types.WindowManager.thundertiel_yt_pos = bpy.props.FloatProperty(
+        name="Position", description="Song position: drag to jump to another time",
+        subtype='PERCENTAGE', min=0.0, max=100.0, precision=0, get=_get_pct, set=_set_pct)
     H = bpy.types.VIEW3D_HT_header
     if callable(getattr(H, "draw_xform_template", None)):
         _orig_xform = H.draw_xform_template
-        H.draw_xform_template = staticmethod(_xform_with_buttons)
+        H.draw_xform_template = staticmethod(_xform_with_controls)
     else:
         H.append(_header_fallback)
     if SUPPORTED:
@@ -204,5 +272,6 @@ def unregister():
     if bpy.app.timers.is_registered(_tick):
         bpy.app.timers.unregister(_tick)
     _stop.set()
+    del bpy.types.WindowManager.thundertiel_yt_pos
     for c in reversed(classes):
         bpy.utils.unregister_class(c)

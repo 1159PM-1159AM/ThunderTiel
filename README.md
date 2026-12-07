@@ -2,7 +2,8 @@
 
 ## YouTube remote (3D Viewport header)
 
-The middle of the 3D Viewport header has previous / play-pause / next / stop buttons
-for YouTube playing in Chrome, Edge or Firefox; hover them to see the song. Nothing to install:
+The middle of the 3D Viewport header has a timeline bar (drag to jump to a time),
+previous / play-pause / next buttons and the name of the song or clip playing on
+YouTube in Chrome, Edge or Firefox. Nothing to install:
 a hidden Windows PowerShell process controls the browser's Windows media session
 directly, so no keys are pressed and Blender's own shortcuts are not triggered.
