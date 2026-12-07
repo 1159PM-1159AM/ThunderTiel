@@ -8,7 +8,7 @@ bl_info = {
     "category": "3D View"
 }
 
-import bpy, sys, gpu
+import bpy, sys, gpu, math
 from . import updater, preview
 import numpy as np  # bundled with Blender
 from gpu_extras.batch import batch_for_shader
@@ -255,7 +255,9 @@ def get_shader():
         info = gpu.types.GPUShaderCreateInfo()
         info.push_constant('FLOAT', "depth")
         info.push_constant('FLOAT', "alpha")
-        info.push_constant('VEC4', "hole")   # region 0..1 rect left opaque (the image in the Image Editor)
+        info.push_constant('VEC4', "hole")
+        info.push_constant('FLOAT', "dot_pitch")    # px between dots in a row; 0 = smooth opacity
+        info.push_constant('FLOAT', "dot_radius")   # px   # region 0..1 rect left opaque (the image in the Image Editor)
         info.sampler(0, 'FLOAT_2D', "image")
         info.vertex_in(0, 'VEC2', "pos")
         info.vertex_in(1, 'VEC2', "texCoord")
@@ -273,7 +275,16 @@ def get_shader():
             "void main() {"
             " if (all(greaterThan(rp, hole.xy)) && all(lessThan(rp, hole.zw))) discard;"
             " vec4 c = texture(image, uv) * (1.0 / 255.0);"
-            " FragColor = vec4(srgb_to_linear(c.bgr), alpha); }")
+            " float a = alpha;"
+            # Dot pattern (screen door): the screen behind only shows through round
+            # dots on a staggered grid, fixed to screen pixels. Distance to the
+            # nearest dot centre, with a 1 px soft edge against jaggies.
+            " if (dot_pitch > 0.0) {"
+            "  vec2 fc = gl_FragCoord.xy;"
+            "  float h = dot_pitch * 0.5;"
+            "  float d = min(length(mod(fc, dot_pitch) - h), length(mod(fc + h, dot_pitch) - h));"
+            "  a *= 1.0 - smoothstep(dot_radius - 0.5, dot_radius + 0.5, d); }"
+            " FragColor = vec4(srgb_to_linear(c.bgr), a); }")
         _shader = gpu.shader.create_from_info(info)
     return _shader
 
@@ -327,7 +338,19 @@ def draw_backdrop():
     sh.bind()
     sh.uniform_float("depth", 0.999999)   # just in front of the cleared far plane
     sh.uniform_float("hole", hole)
-    sh.uniform_float("alpha", 1.0 - p.window_opacity / 100)
+    see = 1.0 - p.window_opacity / 100   # how much of the screen behind shows
+    if p.dot_pattern:
+        # Same slider, but it sets the dot size: the share of the area covered by
+        # dots is the see-through amount. One dot per pitch^2/2 px on this grid,
+        # and at radius pitch/2 the dots merge and cover everything.
+        pitch = float(p.dot_spacing)
+        sh.uniform_float("alpha", p.dot_strength / 100)
+        sh.uniform_float("dot_pitch", pitch)
+        sh.uniform_float("dot_radius", min(pitch * 0.5, pitch * math.sqrt(see / (2 * math.pi))) if see < 0.999 else pitch)
+    else:
+        sh.uniform_float("alpha", see)
+        sh.uniform_float("dot_pitch", 0.0)
+        sh.uniform_float("dot_radius", 0.0)
     sh.uniform_sampler("image", tex)
     batch.draw(sh)
     gpu.state.depth_test_set('NONE')
@@ -472,6 +495,18 @@ class ThunderTielProps(bpy.types.PropertyGroup):
         name="Keep Models Opaque",
         description="Only the empty background is see-through; models (and the image in the Image Editor) stay fully visible",
         default=True, update=upd_opacity)
+    dot_pattern: bpy.props.BoolProperty(
+        name="Dot Pattern",
+        description="See through tiny dots (screen door) instead of smooth transparency. The opacity slider then sets the dot size",
+        default=False, update=upd_opacity)
+    dot_spacing: bpy.props.IntProperty(
+        name="Dot Spacing",
+        description="Distance between dots in screen pixels. Larger is coarser; try a few values, small spacings can shimmer (moire) on some screens",
+        default=12, min=3, max=40, update=upd_opacity)
+    dot_strength: bpy.props.FloatProperty(
+        name="Dot Strength",
+        description="How strongly the screen behind shows inside each dot",
+        default=100, min=0, max=100, step=100, precision=0, subtype='PERCENTAGE', update=upd_opacity)
 
 class THUNDERTIEL_OT_toggle(bpy.types.Operator):
     bl_idname = "wm.thundertiel_toggle"  # "wm." prefix so right-click "Assign Shortcut" is offered (Window keymap)
@@ -566,6 +601,14 @@ def draw(s, c):
             sub.ui_units_x = 2.8   # opacity bar
             sub.enabled = not p.opacity_locked and p.opacity_enabled
             sub.prop(p, "window_opacity", text="", slider=True)
+            icons_row(p.opacity_enabled).prop(p, "dot_pattern", text="", icon='PARTICLES', emboss=False)
+            if p.dot_pattern:
+                r.separator(factor=GAP)
+                d = r.row(align=True)
+                d.ui_units_x = 4.4
+                d.enabled = p.opacity_enabled
+                d.prop(p, "dot_spacing", text="")
+                d.prop(p, "dot_strength", text="", slider=True)
             icons_row(p.opacity_enabled).operator(THUNDERTIEL_OT_toggle_keep_models.bl_idname, text="", icon='MESH_CUBE' if p.keep_models else 'CUBE', emboss=False, depress=p.keep_models)
             icons_row().prop(p, "opacity_locked", text="", icon='LOCKED' if p.opacity_locked else 'UNLOCKED', emboss=False)
             updater.draw_button(icons_row(), _icons)
