@@ -9,7 +9,7 @@ bl_info = {
 }
 
 import bpy, sys, gpu
-from . import updater, preview
+from . import updater, preview, youtube
 import numpy as np  # bundled with Blender
 from gpu_extras.batch import batch_for_shader
 
@@ -630,6 +630,7 @@ def register():
         bpy.utils.register_class(cls)
     updater.register()
     preview.register()
+    youtube.register()
     bpy.types.WindowManager.thundertiel_props = bpy.props.PointerProperty(type=ThunderTielProps)
     bpy.types.TOPBAR_HT_upper_bar.append(draw)
     bpy.types.VIEW3D_HT_header.append(draw_area_button)
@@ -649,6 +650,7 @@ def unregister():
     bpy.types.IMAGE_HT_header.remove(draw_area_button)
     updater.unregister()
     preview.unregister()
+    youtube.unregister()
     del bpy.types.WindowManager.thundertiel_props
     for cls in reversed(classes):
         bpy.utils.unregister_class(cls)
