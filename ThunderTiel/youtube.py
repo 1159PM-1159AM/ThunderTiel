@@ -6,7 +6,7 @@
 # browser's session directly (Chrome, Edge, Firefox...). No keys are pressed, so
 # Blender and other apps never see the commands.
 
-import bpy, sys, json, base64, threading, queue, subprocess, time, unicodedata
+import bpy, blf, sys, json, base64, threading, queue, subprocess, time, unicodedata
 
 SUPPORTED = sys.platform == "win32"
 ACTIONS = ("play_pause", "next", "prev")
@@ -175,7 +175,7 @@ class THUNDERTIEL_OT_yt(bpy.types.Operator):
         return {'FINISHED'}
 
 
-MARQUEE_CHARS = 20   # visible characters of the name inside the bar
+BAR_UNITS = 7.5      # width of the timeline bar in UI units
 MARQUEE_SPEED = 4    # characters per second
 
 def _clusters(text):
@@ -188,14 +188,40 @@ def _clusters(text):
             out.append(ch)
     return out
 
-def _marquee(text):
-    """A window of the name that slides along in a loop when it is too long."""
+def _ui_scale():
+    try:
+        return bpy.context.preferences.system.ui_scale
+    except Exception:
+        return 1.0
+
+def _text_px(text):
+    blf.size(0, 11 * _ui_scale())
+    return blf.dimensions(0, text)[0]
+
+def _marquee(text, width_px):
+    """The part of the name that fits width_px, sliding along in a loop when the name
+    is too long, padded with spaces so whatever follows it does not move."""
     cl = _clusters(text)
-    if len(cl) <= MARQUEE_CHARS:
-        return text
-    loop = cl + list("   •   ")
-    i = int(time.time() * MARQUEE_SPEED) % len(loop)
-    return "".join((loop + loop)[i:i + MARQUEE_CHARS])
+    if _text_px(text) <= width_px:
+        window = text
+    else:
+        loop = cl + list("   \u2022   ")
+        i = int(time.time() * MARQUEE_SPEED) % len(loop)
+        window = ""
+        for c in (loop + loop)[i:]:
+            if _text_px(window + c) > width_px:
+                break
+            window += c
+    space = max(1.0, _text_px(" "))
+    return window + " " * max(0, int((width_px - _text_px(window)) / space))
+
+def _too_long(text):
+    return bool(text) and _text_px(text) > _name_px("0:00/0:00")
+
+def _name_px(time_text):
+    """Room for the name: bar width minus the time, the % value and the margins."""
+    k = _ui_scale()
+    return max(0.0, BAR_UNITS * 20 * k - _text_px("  " + time_text) - _text_px("100%") - 22 * k)
 
 def _song_name():
     with _lock:
@@ -210,11 +236,12 @@ def draw_controls(layout):
 
     # timeline bar (drag to seek) with the scrolling song name and the time inside
     bar = layout.row(align=True)
-    bar.ui_units_x = 15
+    bar.ui_units_x = BAR_UNITS
     bar.enabled = SUPPORTED and end > 0
-    name = _marquee(_song_name() or "Nothing playing")
+    t = "%s/%s" % (_fmt(pos), _fmt(end)) if end else ""
+    name = _marquee(_song_name() or "Nothing playing", _name_px(t))
     bar.prop(bpy.context.window_manager, "thundertiel_yt_pos", slider=True,
-             text="%s   %s / %s" % (name, _fmt(pos), _fmt(end)) if end else name)
+             text=(name + "  " + t) if t else name)
 
     layout.separator(factor=1.5)
     r = layout.row(align=True)
@@ -254,7 +281,7 @@ def _tick():
     with _lock:
         dirty = _changed or bool(_state.get("playing"))
         _changed = False
-    scrolling = len(_clusters(_song_name())) > MARQUEE_CHARS
+    scrolling = _too_long(_song_name())
     dirty = dirty or scrolling
     if dirty:
         for w in bpy.context.window_manager.windows:
