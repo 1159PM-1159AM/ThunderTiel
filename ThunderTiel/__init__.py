@@ -583,12 +583,17 @@ class ThunderTielPreferences(bpy.types.AddonPreferences):
     has_saved: bpy.props.BoolProperty(default=False)
     saved_type: bpy.props.StringProperty(default='SINGLE_COLOR')
     saved_color: bpy.props.FloatVectorProperty(size=3, subtype='COLOR_GAMMA', default=(0.188, 0.188, 0.188))
+    show_youtube: bpy.props.BoolProperty(
+        name="Show YouTube Controls",
+        description="Show the YouTube song bar and play buttons in the 3D Viewport header",
+        default=True, update=lambda s, c: youtube.set_enabled(s.show_youtube))
 
     def draw(self, context):
         col = self.layout.column()
         if not SUPPORTED:
             col.label(text="ThunderTiel works on Windows only.", icon='ERROR')
         col.label(text="Blender is hidden from screenshots/screen sharing while ThunderTiel is on.", icon='INFO')
+        col.prop(self, "show_youtube")
         col.label(text="F1 (Snipaste) shows Blender to the screenshot for a moment.", icon='RESTRICT_RENDER_OFF')
         err = snip.error() if SUPPORTED else ""
         if err:
@@ -640,6 +645,9 @@ def register():
     updater.register()
     preview.register()
     youtube.register()
+    a = bpy.context.preferences.addons.get(__package__)
+    if a and a.preferences:
+        youtube.set_enabled(a.preferences.show_youtube)
     bpy.types.WindowManager.thundertiel_props = bpy.props.PointerProperty(type=ThunderTielProps)
     bpy.types.TOPBAR_HT_upper_bar.append(draw)
     bpy.types.VIEW3D_HT_header.append(draw_area_button)

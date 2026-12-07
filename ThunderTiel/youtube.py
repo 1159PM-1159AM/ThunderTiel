@@ -65,6 +65,7 @@ _lock = threading.Lock()
 _changed = False
 _stop = threading.Event()
 _thread = None
+_enabled = True      # Preferences > Show YouTube Controls (set on the main thread)
 _drag = (0.0, -1.0)  # (time of the last drag, seconds) so the bar follows the mouse
 
 
@@ -91,6 +92,13 @@ def _worker():
     proc, fails = None, 0
     enc = base64.b64encode(_PS.encode("utf-16-le")).decode()
     while not _stop.is_set():
+        if not _enabled:                 # controls hidden: no helper, no polling
+            if proc:
+                try: proc.kill()
+                except Exception: pass
+                proc = None
+            _stop.wait(1.0)
+            continue
         try:
             if proc is None or proc.poll() is not None:
                 proc = subprocess.Popen(
@@ -285,20 +293,31 @@ def draw_controls(layout):
 # If a Blender version has no draw_xform_template, they go at the right end instead.
 _orig_xform = None
 
+def set_enabled(on):
+    global _enabled
+    _enabled = bool(on)
+    wm = getattr(bpy.context, "window_manager", None)
+    for w in (wm.windows if wm else ()):
+        for a in w.screen.areas:
+            if a.type == 'VIEW_3D':
+                a.tag_redraw()
+
 def _xform_with_controls(layout, context):
     _orig_xform(layout, context)
-    if context.region and context.region.type == 'HEADER':
+    if _enabled and context.region and context.region.type == 'HEADER':
         layout.separator(factor=2)
         draw_controls(layout)
 
 def _header_fallback(self, context):
-    if _orig_xform is None:
+    if _orig_xform is None and _enabled:
         draw_controls(self.layout)
 
 
 def _tick():
     """Redraw the 3D Viewport headers on news, while playing, and while the name scrolls."""
     global _changed
+    if not _enabled:
+        return 0.5
     with _lock:
         dirty = _changed or bool(_state.get("playing"))
         _changed = False
