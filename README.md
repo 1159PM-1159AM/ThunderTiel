@@ -1,42 +1,42 @@
 # ThunderTiel
 
-แอดออน Blender (Windows เท่านั้น) ที่ทำให้พื้นหลังของ 3D Viewport และ Image Editor / UV Editor มองทะลุเห็นหน้าจอที่อยู่ข้างหลัง Blender ได้ เช่น ภาพอ้างอิง หรือวิดีโอ YouTube โดยโมเดลยังทึบเหมือนเดิม และมีตัวคุมเพลง/วิดีโอในแถบหัวของ 3D Viewport ด้วย
+A Blender add-on (Windows only) that makes the background of the 3D Viewport and the Image Editor / UV Editor see-through, so you can see the screen behind Blender, such as a reference image or a YouTube video, while your models stay solid. It also adds media controls to the 3D Viewport header.
 
-## ความต้องการ
+## Requirements
 
-- Windows 10 เวอร์ชัน 2004 ขึ้นไป หรือ Windows 11
-- Blender 5.2 ขึ้นไป
+- Windows 10 version 2004 or newer, or Windows 11
+- Blender 5.2 or newer
 
-## การติดตั้ง
+## Installation
 
-1. ดาวน์โหลดโปรเจกต์นี้ แล้วคัดลอกโฟลเดอร์ `ThunderTiel` (โฟลเดอร์ที่มี `__init__.py`) ไปไว้ที่
+1. Download this project and copy the `ThunderTiel` folder (the one containing `__init__.py`) into
    `%APPDATA%\Blender Foundation\Blender\5.2\scripts\addons\`
-2. เปิด Blender ไปที่ **Edit > Preferences > Add-ons** แล้วติ๊กเปิด **ThunderTiel**
+2. Open Blender, go to **Edit > Preferences > Add-ons**, and enable **ThunderTiel**.
 
-## วิธีใช้
+## How to use
 
-ตัวควบคุมอยู่ในกรอบที่ปลายขวาของแถบบนสุด (Top Bar)
+The controls sit in a frame at the right end of the Top Bar.
 
-| ปุ่ม | หน้าที่ |
+| Control | What it does |
 |---|---|
-| ไอคอนนก | เปิด/ปิดโหมดมองทะลุ (คีย์ลัดเริ่มต้น **Ctrl+Shift+Alt+H**) |
-| ลูกศร ▸ / ◂ | กางหรือหุบตัวควบคุมที่เหลือ |
-| แถบ % | ความทึบของ viewport 0-100% (ค่าน้อย = เห็นข้างหลังมากขึ้น ค่าเริ่มต้น 60%) |
-| ไอคอนลูกบาศก์ | ให้โมเดลทึบเต็มที่ หรือให้จางไปพร้อมพื้นหลัง |
-| ไอคอนกุญแจ | ล็อกแถบความทึบไม่ให้เลื่อนโดยไม่ตั้งใจ |
-| ไอคอนอัปเดต | ตรวจและติดตั้งเวอร์ชันใหม่จาก GitHub (เป็นสีแดงเมื่อมีเวอร์ชันใหม่) |
+| Bird icon | Turns see-through mode on or off (default shortcut **Ctrl+Shift+Alt+H**) |
+| Arrow ▸ / ◂ | Shows or hides the other controls |
+| % slider | Viewport opacity, 0-100% (lower shows more of the screen behind; default 60%) |
+| Cube icon | Keeps models fully solid, or lets them fade with the background |
+| Lock icon | Locks the opacity slider so it can't be changed by accident |
+| Update icon | Checks for and installs a new version from GitHub (turns red when one is available) |
 
-- **ไอคอนนก:** ตอนเปิดเป็นนกสีอ่อนลืมตา ตอนปิดเป็นนกสีเทาหลับตา ทุกครั้งที่กดเปิด/ปิด จะมีโลโก้กับข้อความ "ThunderTiel : On/Off" ขึ้นที่มุมขวาล่างของ viewport แป๊บหนึ่งแล้วจางหายไป
-- **ปิดเฉพาะบางหน้าต่าง:** ตอนโหมดมองทะลุเปิดอยู่ แถบหัวของ 3D Viewport และ Image Editor แต่ละอันจะมีไอคอนนกเล็ก กดเพื่อเปิด/ปิดการมองทะลุเฉพาะหน้าต่างนั้น
-- **คีย์ลัดและ Quick Favorites:** คลิกขวาที่ปุ่มนก ปุ่มลูกบาศก์ หรือปุ่มเพลง แล้วเลือก **Assign Shortcut** เพื่อตั้งคีย์ลัดเอง หรือ **Add to Quick Favorites** เพื่อเรียกจากเมนู Q
+- **Bird icon:** when on, it shows a light bird with its eye open; when off, a grey bird with its eye closed. Each time you toggle, the logo and "ThunderTiel : On/Off" appear briefly in the bottom-right corner of the viewport, then fade out.
+- **Per-area toggle:** while see-through mode is on, each 3D Viewport and Image Editor header gets a small bird button that turns see-through on or off for that area only.
+- **Shortcuts and Quick Favorites:** right-click the bird button, the cube button, or a media button and choose **Assign Shortcut** to set your own key, or **Add to Quick Favorites** to reach it from the Q menu.
 
-## ฟีเจอร์หลัก
+## Main features
 
-- **มองทะลุ viewport:** จับภาพหน้าจอด้านหลัง Blender ที่ 60 fps (ใช้ DXGI Desktop Duplication จึงเห็นวิดีโอที่เล่นด้วยฮาร์ดแวร์อย่าง YouTube ได้ ถ้าใช้ไม่ได้จะสลับไปใช้ GDI) แล้ววาดไว้หลังโมเดล
-- **Image Editor / UV Editor:** มองทะลุได้เหมือน 3D Viewport เมื่อเปิดโหมดโมเดลทึบ ตัวภาพ (หรือกริด UV ว่าง) จะทึบอยู่ เห็นทะลุเฉพาะรอบนอก ใช้ได้กับหน้าต่างที่แยกออกมาลอยด้วย
-- **ตัวคุมเพลง/วิดีโอ:** ในแถบหัวของ 3D Viewport (ถัดจากการตั้งค่า transform) มีแถบเวลาที่ลากเพื่อเลื่อนได้ ชื่อคลิปวิ่งอยู่ในแถบ เวลาปัจจุบัน และปุ่มย้อน / เล่น-หยุด / ถัดไป ควบคุมผ่านระบบสื่อของ Windows จึงใช้กับเบราว์เซอร์อย่าง Chrome, Edge, Firefox ได้โดยไม่ต้องติดตั้งอะไรเพิ่ม ปิดการแสดงได้ที่ **Preferences > Add-ons > ThunderTiel > Show Media Controls**
-- **แคปหน้าจอด้วย Snipaste (F1):** ตอนโหมดมองทะลุเปิดอยู่ Blender จะถูกซ่อนจากการแคปหน้าจอ ThunderTiel จึงดักปุ่ม F1 ไว้ แสดง Blender ให้กล้องเห็นชั่วครู่ แล้วส่ง F1 ต่อให้ Snipaste ทำให้ภาพที่แคปมี Blender อยู่ด้วย เมื่อปิดโหมดมองทะลุ F1 จะทำงานตามปกติ
+- **See-through viewport:** captures the screen behind Blender at 60 fps and draws it behind your models. It uses DXGI Desktop Duplication, so hardware-accelerated video such as YouTube shows up; if that is not available it falls back to GDI.
+- **Image Editor / UV Editor:** see-through works here too. With models kept solid, the image (or the empty UV grid) stays opaque and only the area around it is see-through. Floating editor windows are supported.
+- **Media controls:** in the 3D Viewport header, after the transform settings: a timeline bar you can drag to seek, with the clip title scrolling inside it, the current time, and Previous / Play-Pause / Next buttons. They control browsers such as Chrome, Edge and Firefox through Windows media controls, with nothing extra to install. Hide them with **Preferences > Add-ons > ThunderTiel > Show Media Controls**.
+- **Snipaste screenshots (F1):** while see-through mode is on, Blender is hidden from screen capture. ThunderTiel catches F1, shows Blender to the capture for a moment, then passes F1 on to Snipaste, so your screenshot includes Blender. When see-through mode is off, F1 works as usual.
 
-## ข้อควรรู้
+## Good to know
 
-- ตอนโหมดมองทะลุเปิดอยู่ Blender จะไม่ปรากฏในภาพแคปหน้าจอหรือการแชร์หน้าจอ (ยกเว้นการแคปด้วย F1 ของ Snipaste ตามด้านบน)
+- While see-through mode is on, Blender does not appear in screenshots or screen sharing (except Snipaste F1 captures, described above).
