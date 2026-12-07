@@ -200,7 +200,7 @@ def _text_px(text):
 
 def _marquee(text, width_px):
     """The part of the name that fits width_px, sliding along in a loop when the name
-    is too long, padded with spaces so whatever follows it does not move."""
+    is too long."""
     cl = _clusters(text)
     if _text_px(text) <= width_px:
         window = text
@@ -212,21 +212,20 @@ def _marquee(text, width_px):
             if _text_px(window + c) > width_px:
                 break
             window += c
-    space = max(1.0, _text_px(" "))
-    return window + " " * max(0, int((width_px - _text_px(window)) / space))
+    return window
 
 def _too_long(text):
-    return bool(text) and _text_px(text) > _name_px("0:00/0:00")
+    return bool(text) and _text_px(text) > _name_px()
 
-def _name_px(time_text):
-    """Room for the name: bar width minus the time, the % value and the margins."""
+def _name_px():
+    """Room for the name: bar width minus the % value and the margins (on the safe side)."""
     k = _ui_scale()
-    return max(0.0, BAR_UNITS * 20 * k - _text_px("  " + time_text) - _text_px("100%") - 22 * k)
+    return max(0.0, BAR_UNITS * 20 * k - _text_px("100%") - 34 * k)
 
 def _song_name():
     with _lock:
         s = dict(_state)
-    return " - ".join(x for x in (s.get("title"), s.get("artist")) if x)
+    return s.get("title") or ""
 
 
 def draw_controls(layout):
@@ -234,14 +233,17 @@ def draw_controls(layout):
         s, err = dict(_state), _failed or _state.get("error", "")
     pos, end = _position()
 
-    # timeline bar (drag to seek) with the scrolling song name and the time inside
+    # timeline bar (drag to seek) with the scrolling clip name inside
     bar = layout.row(align=True)
     bar.ui_units_x = BAR_UNITS
     bar.enabled = SUPPORTED and end > 0
-    t = "%s/%s" % (_fmt(pos), _fmt(end)) if end else ""
-    name = _marquee(_song_name() or "Nothing playing", _name_px(t))
-    bar.prop(bpy.context.window_manager, "thundertiel_yt_pos", slider=True,
-             text=(name + "  " + t) if t else name)
+    name = _marquee(_song_name() or "Nothing playing", _name_px())
+    bar.prop(bpy.context.window_manager, "thundertiel_yt_pos", slider=True, text=name)
+
+    # the time sits right after the bar's %, in a box of fixed width so it never moves
+    tm = layout.row()
+    tm.ui_units_x = 3.2
+    tm.label(text="%s/%s" % (_fmt(pos), _fmt(end)) if end else "")
 
     layout.separator(factor=1.5)
     r = layout.row(align=True)
