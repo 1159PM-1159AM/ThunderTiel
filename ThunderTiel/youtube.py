@@ -159,8 +159,10 @@ def _set_pct(self, value):
 
 
 class _YTOp:
-    """One operator per button (no properties), so right-click > Assign Shortcut and
-    the keymap in Preferences work like for any other button."""
+    """One operator per button, without properties. They live in the "wm." category
+    because Blender's right-click > Assign Shortcut only offers itself for operator
+    categories it can map to a keymap; "wm." maps to the Window keymap, so the
+    shortcut works everywhere."""
     action = ""
 
     @classmethod
@@ -172,22 +174,22 @@ class _YTOp:
         return {'FINISHED'}
 
 
-class THUNDERTIEL_OT_yt_play_pause(_YTOp, bpy.types.Operator):
-    bl_idname = "thundertiel.yt_play_pause"
+class WM_OT_thundertiel_yt_play_pause(_YTOp, bpy.types.Operator):
+    bl_idname = "wm.thundertiel_yt_play_pause"
     bl_label = "YouTube Play / Pause"
     bl_description = "Play or pause the YouTube tab playing in the browser"
     action = "play_pause"
 
 
-class THUNDERTIEL_OT_yt_prev(_YTOp, bpy.types.Operator):
-    bl_idname = "thundertiel.yt_prev"
+class WM_OT_thundertiel_yt_prev(_YTOp, bpy.types.Operator):
+    bl_idname = "wm.thundertiel_yt_prev"
     bl_label = "YouTube Previous"
     bl_description = "Go to the previous song or clip in the browser"
     action = "prev"
 
 
-class THUNDERTIEL_OT_yt_next(_YTOp, bpy.types.Operator):
-    bl_idname = "thundertiel.yt_next"
+class WM_OT_thundertiel_yt_next(_YTOp, bpy.types.Operator):
+    bl_idname = "wm.thundertiel_yt_next"
     bl_label = "YouTube Next"
     bl_description = "Go to the next song or clip in the browser"
     action = "next"
@@ -265,9 +267,9 @@ def draw_controls(layout):
     tm.label(text="%s/%s" % (_fmt(pos, long_clip), _fmt(end, long_clip)) if end else "")
 
     r = layout.row(align=True)
-    r.operator(THUNDERTIEL_OT_yt_prev.bl_idname, text="", icon='REW')
-    r.operator(THUNDERTIEL_OT_yt_play_pause.bl_idname, text="", icon='PAUSE' if s.get("playing") else 'PLAY')
-    r.operator(THUNDERTIEL_OT_yt_next.bl_idname, text="", icon='FF')
+    r.operator(WM_OT_thundertiel_yt_prev.bl_idname, text="", icon='REW')
+    r.operator(WM_OT_thundertiel_yt_play_pause.bl_idname, text="", icon='PAUSE' if s.get("playing") else 'PLAY')
+    r.operator(WM_OT_thundertiel_yt_next.bl_idname, text="", icon='FF')
 
     if err:
         layout.separator(factor=1.5)
@@ -312,8 +314,7 @@ def _tick():
     return 1.0 / MARQUEE_SPEED if scrolling else 0.5
 
 
-classes = [THUNDERTIEL_OT_yt_prev, THUNDERTIEL_OT_yt_play_pause, THUNDERTIEL_OT_yt_next]
-_keymaps = []
+classes = [WM_OT_thundertiel_yt_prev, WM_OT_thundertiel_yt_play_pause, WM_OT_thundertiel_yt_next]
 
 
 def register():
@@ -329,34 +330,11 @@ def register():
         H.draw_xform_template = staticmethod(_xform_with_controls)
     else:
         H.append(_header_fallback)
-    # Empty shortcuts in the Window keymap, so they are listed under Preferences >
-    # Keymap (and in the add-on preferences) ready to be given a key.
-    kc = bpy.context.window_manager.keyconfigs.addon
-    if kc:
-        km = kc.keymaps.new(name="Window", space_type='EMPTY')
-        for c in classes:
-            _keymaps.append((km, km.keymap_items.new(c.bl_idname, type='NONE', value='PRESS')))
     if SUPPORTED:
         _stop.clear()
         _thread = threading.Thread(target=_worker, daemon=True)
         _thread.start()
         bpy.app.timers.register(_tick, first_interval=0.5, persistent=True)
-
-
-def draw_keymap_prefs(layout):
-    """Shortcut editors for the three buttons, for the add-on preferences."""
-    import rna_keymap_ui
-    col = layout.column()
-    col.label(text="YouTube shortcuts:")
-    kc = bpy.context.window_manager.keyconfigs.user
-    km = kc.keymaps.get("Window")
-    if not km:
-        return
-    for c in classes:
-        for kmi in km.keymap_items:
-            if kmi.idname == c.bl_idname:
-                rna_keymap_ui.draw_kmi([], kc, km, kmi, col, 0)
-                break
 
 
 def unregister():
@@ -370,10 +348,6 @@ def unregister():
     if bpy.app.timers.is_registered(_tick):
         bpy.app.timers.unregister(_tick)
     _stop.set()
-    for km, kmi in _keymaps:
-        try: km.keymap_items.remove(kmi)
-        except Exception: pass
-    _keymaps.clear()
     del bpy.types.WindowManager.thundertiel_yt_pos
     for c in reversed(classes):
         bpy.utils.unregister_class(c)
