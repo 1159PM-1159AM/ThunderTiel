@@ -586,6 +586,7 @@ class ThunderTielPreferences(bpy.types.AddonPreferences):
         if not SUPPORTED:
             col.label(text="ThunderTiel works on Windows only.", icon='ERROR')
         col.label(text="Blender is hidden from screenshots/screen sharing while ThunderTiel is on.", icon='INFO')
+        youtube.draw_keymap_prefs(self.layout.box())
 
 def undo_old_magenta_theme():
     try:
