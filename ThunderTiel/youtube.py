@@ -30,6 +30,7 @@ function Pick {
   if ($on.Count) { $on[0] } elseif ($all.Count) { $all[0] } else { $null } }
 while ($null -ne ($line = [Console]::In.ReadLine())) {
   $out = @{}
+  $key = $null
   try {
     $s = Pick
     if ($s) {
@@ -39,9 +40,16 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
       } else {
         switch ($line) {
           'play_pause' { Await ($s.TryTogglePlayPauseAsync()) ([bool]) | Out-Null }
-          'next'       { Await ($s.TrySkipNextAsync()) ([bool]) | Out-Null }
-          'prev'       { Await ($s.TrySkipPreviousAsync()) ([bool]) | Out-Null }
+          # Shorts offer no next/previous track to Windows: ask Blender to press
+          # Down / Up in the page instead (that is how Shorts scroll).
+          'next'       { if ($s.GetPlaybackInfo().Controls.IsNextEnabled) { Await ($s.TrySkipNextAsync()) ([bool]) | Out-Null } else { $key = 'down' } }
+          'prev'       { if ($s.GetPlaybackInfo().Controls.IsPreviousEnabled) { Await ($s.TrySkipPreviousAsync()) ([bool]) | Out-Null } else { $key = 'up' } }
         }
+      }
+      if ($key) {
+        $props0 = Await ($s.TryGetMediaPropertiesAsync()) $PropsType
+        [Console]::Out.WriteLine((@{ key = $key; keytitle = $props0.Title } | ConvertTo-Json -Compress)); [Console]::Out.Flush()
+        $null = [Console]::In.ReadLine()   # Blender pressed the key; continue with a report
       }
       if ($line -ne 'poll') { Start-Sleep -Milliseconds 300 }
       $props = Await ($s.TryGetMediaPropertiesAsync()) $PropsType
@@ -105,6 +113,14 @@ def _worker():
             if not line:
                 raise RuntimeError("media helper stopped")
             data = json.loads(line)
+            if "key" in data:   # Shorts: press Down / Up in the browser tab
+                _press_in_browser(data["key"], data.get("keytitle") or "")
+                proc.stdin.write("ok\n")
+                proc.stdin.flush()
+                line = proc.stdout.readline()
+                if not line:
+                    raise RuntimeError("media helper stopped")
+                data = json.loads(line)
             fails = 0
             with _lock:
                 _state.clear(); _state.update(data); _got = time.time()
@@ -121,6 +137,59 @@ def _worker():
     if proc:
         try: proc.kill()
         except Exception: pass
+
+
+def _press_in_browser(key, title):
+    """Post an arrow key to the browser window showing `title` (its selected tab),
+    without bringing it to the front. YouTube Shorts go to the next / previous short
+    with Down / Up."""
+    import ctypes
+    from ctypes import wintypes as wt
+    u32 = ctypes.WinDLL("user32")   # own function objects: __init__.py sets other argtypes
+    EnumProc = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+    for fn, args in ((u32.EnumWindows, [EnumProc, wt.LPARAM]),
+                     (u32.EnumChildWindows, [wt.HWND, EnumProc, wt.LPARAM]),
+                     (u32.IsWindowVisible, [wt.HWND]),
+                     (u32.GetClassNameW, [wt.HWND, wt.LPWSTR, ctypes.c_int]),
+                     (u32.GetWindowTextW, [wt.HWND, wt.LPWSTR, ctypes.c_int]),
+                     (u32.PostMessageW, [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM])):
+        fn.argtypes = args
+    vk, scan = {"down": (0x28, 0x50), "up": (0x26, 0x48)}[key]
+    buf = ctypes.create_unicode_buffer(512)
+    cls = ctypes.create_unicode_buffer(64)
+    target = []
+
+    def top(hwnd, _):
+        if not u32.IsWindowVisible(hwnd):
+            return True
+        u32.GetClassNameW(hwnd, cls, 64)
+        if cls.value not in ("Chrome_WidgetWin_1", "MozillaWindowClass"):
+            return True
+        u32.GetWindowTextW(hwnd, buf, 512)
+        if (title in buf.value) if title else ("YouTube" in buf.value):
+            target.append(hwnd)
+            return False
+        return True
+    u32.EnumWindows(EnumProc(top), 0)
+    if not target:
+        return False
+    hwnd = target[0]
+
+    child = []
+    def find_child(h, _):
+        u32.GetClassNameW(h, cls, 64)
+        if cls.value == "Chrome_RenderWidgetHostHWND":
+            child.append(h)
+            return False
+        return True
+    u32.EnumChildWindows(hwnd, EnumProc(find_child), 0)
+    dest = child[0] if child else hwnd
+
+    down = 1 | (scan << 16) | (1 << 24)            # repeat 1, scan code, extended key
+    up = down | (1 << 30) | (1 << 31)
+    u32.PostMessageW(dest, 0x0100, vk, down)      # WM_KEYDOWN
+    u32.PostMessageW(dest, 0x0101, vk, up)        # WM_KEYUP
+    return True
 
 
 def _position():
