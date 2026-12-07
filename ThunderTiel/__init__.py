@@ -9,7 +9,7 @@ bl_info = {
 }
 
 import bpy, sys, gpu
-from . import updater
+from . import updater, preview
 import numpy as np  # bundled with Blender
 from gpu_extras.batch import batch_for_shader
 
@@ -474,21 +474,31 @@ class ThunderTielProps(bpy.types.PropertyGroup):
         default=True, update=upd_opacity)
 
 class THUNDERTIEL_OT_toggle(bpy.types.Operator):
-    bl_idname = "thundertiel.toggle"
-    bl_label = "Toggle See-through Viewport"
+    bl_idname = "wm.thundertiel_toggle"  # "wm." prefix so right-click "Assign Shortcut" is offered (Window keymap)
+    bl_label = "Toggle ThunderTiel"
     bl_description = "Toggle see-through 3D Viewport and Image Editor on/off"
+
+    @classmethod
+    def description(cls, context, properties):
+        # Tooltip line under the title: the current state. (The title itself can't
+        # change at runtime, and keeping this one operator keeps the "Shortcut:"
+        # line and right-click shortcut editing working.)
+        p = context.window_manager.thundertiel_props
+        return "ThunderTiel : On" if p.opacity_enabled else "ThunderTiel : Off"
+
     def execute(self, context):
         if not SUPPORTED:
             self.report({'WARNING'}, "ThunderTiel works on Windows only")
             return {'CANCELLED'}
         p = context.window_manager.thundertiel_props
         p.opacity_enabled = not p.opacity_enabled
+        preview.show(context, p.opacity_enabled)
         return {'FINISHED'}
 
 class THUNDERTIEL_OT_toggle_keep_models(bpy.types.Operator):
     bl_idname = "wm.thundertiel_toggle_keep_models"  # "wm." prefix: Blender puts shortcuts for WM_OT_* in the Window keymap, so "Assign Shortcut..." works
-    bl_label = "Toggle Keep Models Opaque"
-    bl_description = "Only the empty background is see-through; models stay fully visible"
+    bl_label = "Hide / Unhide models"
+    bl_description = "Fade models with the see-through background, or keep them fully visible"
     def execute(self, context):
         p = context.window_manager.thundertiel_props
         p.keep_models = not p.keep_models
@@ -510,6 +520,7 @@ class THUNDERTIEL_OT_toggle_area(bpy.types.Operator):
             off.discard(k)
         else:
             off.add(k)
+        preview.show(context, k not in off, context.area)
         context.area.tag_redraw()
         return {'FINISHED'}
 
@@ -542,12 +553,13 @@ def draw(s, c):
             return row
 
         ic = _icons.get("bird_on" if p.opacity_enabled else "bird_off") if _icons else None
+        bird_op = THUNDERTIEL_OT_toggle.bl_idname
         r.separator(factor=EDGE)
         b = icons_row(gap=False)
         if ic:
-            b.operator(THUNDERTIEL_OT_toggle.bl_idname, text="", icon_value=ic.icon_id, emboss=False, depress=p.opacity_enabled)
+            b.operator(bird_op, text="", icon_value=ic.icon_id, emboss=False, depress=p.opacity_enabled)
         else:
-            b.operator(THUNDERTIEL_OT_toggle.bl_idname, text="", icon='GHOST_ENABLED' if p.opacity_enabled else 'GHOST_DISABLED', emboss=False, depress=p.opacity_enabled)
+            b.operator(bird_op, text="", icon='GHOST_ENABLED' if p.opacity_enabled else 'GHOST_DISABLED', emboss=False, depress=p.opacity_enabled)
         if p.expanded:
             r.separator(factor=GAP)
             sub = r.row(align=True)
@@ -617,6 +629,7 @@ def register():
     for cls in classes:
         bpy.utils.register_class(cls)
     updater.register()
+    preview.register()
     bpy.types.WindowManager.thundertiel_props = bpy.props.PointerProperty(type=ThunderTielProps)
     bpy.types.TOPBAR_HT_upper_bar.append(draw)
     bpy.types.VIEW3D_HT_header.append(draw_area_button)
@@ -625,7 +638,7 @@ def register():
     kc = bpy.context.window_manager.keyconfigs.addon
     if kc:
         km = kc.keymaps.new(name="Window", space_type='EMPTY')
-        kmi = km.keymap_items.new("thundertiel.toggle", type='H', value='PRESS', ctrl=True, alt=True, shift=True)
+        kmi = km.keymap_items.new(THUNDERTIEL_OT_toggle.bl_idname, type='H', value='PRESS', ctrl=True, alt=True, shift=True)
         addon_keymaps.append((km, kmi))
 
 def unregister():
@@ -635,6 +648,7 @@ def unregister():
     bpy.types.VIEW3D_HT_header.remove(draw_area_button)
     bpy.types.IMAGE_HT_header.remove(draw_area_button)
     updater.unregister()
+    preview.unregister()
     del bpy.types.WindowManager.thundertiel_props
     for cls in reversed(classes):
         bpy.utils.unregister_class(cls)
