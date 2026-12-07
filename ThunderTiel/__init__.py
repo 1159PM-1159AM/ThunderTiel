@@ -176,6 +176,7 @@ _state = {"hwnd": None, "handler": None, "timer_on": False,
           "rects": {},      # region ptr -> (sx, sy, w, h) screen rect, written by main thread
           "frames": {},     # region ptr -> [float32 array, serial], written by capture thread
           "uploaded": {},   # region ptr -> (serial, GPUTexture), main thread only
+          "paused": False,  # True while Blender is shown to a Snipaste screenshot: keep the last frame
           "thread": None, "stop": None, "lock": threading.Lock()}
 
 
@@ -189,6 +190,8 @@ def capture_loop(stop):
     grabbers, bgra, serial, last_rects = {}, {}, 0, {}
     try:
         while not stop.wait(1.0 / CAPTURE_FPS):
+            if _state["paused"]:
+                continue          # Blender is visible to capture now: grabbing would show Blender itself
             with _state["lock"]:
                 rects = dict(_state["rects"])
             if not rects:
@@ -504,22 +507,6 @@ class THUNDERTIEL_OT_toggle_keep_models(bpy.types.Operator):
         p.keep_models = not p.keep_models
         return {'FINISHED'}
 
-class THUNDERTIEL_OT_snipaste(bpy.types.Operator):
-    bl_idname = "wm.thundertiel_snipaste"  # "wm." prefix: right-click "Assign Shortcut" works
-    bl_label = "Screenshot with Snipaste"
-    bl_description = ("Start a Snipaste screenshot that includes Blender. "
-                      "While ThunderTiel is on, it is switched off for the screenshot and back on after")
-
-    def execute(self, context):
-        if not SUPPORTED:
-            self.report({'WARNING'}, "ThunderTiel works on Windows only")
-            return {'CANCELLED'}
-        err = snip.start(context.window_manager.thundertiel_props)
-        if err:
-            self.report({'WARNING'}, err)
-            return {'CANCELLED'}
-        return {'FINISHED'}
-
 class THUNDERTIEL_OT_toggle_area(bpy.types.Operator):
     bl_idname = "wm.thundertiel_toggle_area"
     bl_label = "Toggle See-through in This Area"
@@ -584,7 +571,6 @@ def draw(s, c):
             sub.prop(p, "window_opacity", text="", slider=True)
             icons_row(p.opacity_enabled).operator(THUNDERTIEL_OT_toggle_keep_models.bl_idname, text="", icon='MESH_CUBE' if p.keep_models else 'CUBE', emboss=False, depress=p.keep_models)
             icons_row().prop(p, "opacity_locked", text="", icon='LOCKED' if p.opacity_locked else 'UNLOCKED', emboss=False)
-            icons_row().operator(THUNDERTIEL_OT_snipaste.bl_idname, text="", icon='RESTRICT_RENDER_OFF', emboss=False)
             updater.draw_button(icons_row(), _icons)
         a = icons_row()
         a.alert = not p.expanded and updater.has_update()  # hint while the red update icon is hidden
@@ -597,17 +583,17 @@ class ThunderTielPreferences(bpy.types.AddonPreferences):
     has_saved: bpy.props.BoolProperty(default=False)
     saved_type: bpy.props.StringProperty(default='SINGLE_COLOR')
     saved_color: bpy.props.FloatVectorProperty(size=3, subtype='COLOR_GAMMA', default=(0.188, 0.188, 0.188))
-    snipaste_path: bpy.props.StringProperty(
-        name="Snipaste.exe", subtype='FILE_PATH', default="",
-        description="Path to Snipaste.exe. Leave empty to use the running Snipaste")
 
     def draw(self, context):
         col = self.layout.column()
         if not SUPPORTED:
             col.label(text="ThunderTiel works on Windows only.", icon='ERROR')
         col.label(text="Blender is hidden from screenshots/screen sharing while ThunderTiel is on.", icon='INFO')
-        col.label(text="Use the Snipaste button (or Ctrl+Alt+Shift+S) to take a screenshot that includes Blender.")
-        col.prop(self, "snipaste_path")
+        col.separator()
+        col.label(text="Snipaste: F1 shows Blender to the screenshot, then presses Ctrl+Shift+F1 for Snipaste.", icon='RESTRICT_RENDER_OFF')
+        col.label(text="Set Snipaste's Snip hotkey to Ctrl+Shift+F1 (Snipaste > Preferences > Control).")
+        if SUPPORTED and not snip.active():
+            col.label(text="F1 is taken by another program (Snipaste still on F1?). Change it, then restart Blender.", icon='ERROR')
 
 def undo_old_magenta_theme():
     try:
@@ -625,7 +611,7 @@ def undo_old_magenta_theme():
         print("ThunderTiel: could not reset theme:", e)
 
 addon_keymaps = []
-classes = [ThunderTielProps, THUNDERTIEL_OT_toggle, THUNDERTIEL_OT_toggle_keep_models, THUNDERTIEL_OT_snipaste, THUNDERTIEL_OT_toggle_area, ThunderTielPreferences]
+classes = [ThunderTielProps, THUNDERTIEL_OT_toggle, THUNDERTIEL_OT_toggle_keep_models, THUNDERTIEL_OT_toggle_area, ThunderTielPreferences]
 
 _icons = None
 
@@ -648,6 +634,8 @@ def free_icons():
 
 def register():
     load_icons()
+    if SUPPORTED:
+        snip.register(_state, set_capture_excluded)
     for cls in classes:
         bpy.utils.register_class(cls)
     updater.register()
@@ -663,11 +651,10 @@ def register():
         km = kc.keymaps.new(name="Window", space_type='EMPTY')
         kmi = km.keymap_items.new(THUNDERTIEL_OT_toggle.bl_idname, type='H', value='PRESS', ctrl=True, alt=True, shift=True)
         addon_keymaps.append((km, kmi))
-        kmi = km.keymap_items.new(THUNDERTIEL_OT_snipaste.bl_idname, type='S', value='PRESS', ctrl=True, alt=True, shift=True)
-        addon_keymaps.append((km, kmi))
 
 def unregister():
-    snip.cancel()
+    if SUPPORTED:
+        snip.unregister()
     free_icons()
     set_enabled(False)
     bpy.types.TOPBAR_HT_upper_bar.remove(draw)
