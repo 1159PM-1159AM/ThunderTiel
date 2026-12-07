@@ -128,10 +128,9 @@ def _tag(area_ptr):
 
 
 def _hide():
-    h = _shown["handler"]
-    if h is not None:
+    for cls, h, rtype in _shown["handler"] or ():
         try:
-            h[0].draw_handler_remove(h[1], 'WINDOW')
+            cls.draw_handler_remove(h, rtype)
         except Exception:
             pass
     _shown["handler"] = _shown["rect"] = None
@@ -163,8 +162,14 @@ def show(context, on, area=None):
         if target is None:
             return
         space_cls = type(target.spaces.active)
-        h = space_cls.draw_handler_add(_draw, (), 'WINDOW', 'POST_PIXEL')
-        _shown.update(area=target.as_pointer(), rect=rect, on=on, handler=(space_cls, h),
+        # Draw in the editor and again in its sidebar (N panel), which Blender
+        # draws over the editor: the logo stays on top of the N panel.
+        handlers = [(space_cls, space_cls.draw_handler_add(_draw, (), 'WINDOW', 'POST_PIXEL'), 'WINDOW')]
+        try:
+            handlers.append((space_cls, space_cls.draw_handler_add(_draw, (), 'UI', 'POST_PIXEL'), 'UI'))
+        except Exception:
+            pass
+        _shown.update(area=target.as_pointer(), rect=rect, on=on, handler=handlers,
                       start=time.monotonic())
         target.tag_redraw()
         if not bpy.app.timers.is_registered(_tick):
