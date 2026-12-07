@@ -40,10 +40,28 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
       } else {
         switch ($line) {
           'play_pause' { Await ($s.TryTogglePlayPauseAsync()) ([bool]) | Out-Null }
-          # Shorts offer no next/previous track to Windows: ask Blender to press
-          # Down / Up in the page instead (that is how Shorts scroll).
-          'next'       { if ($s.GetPlaybackInfo().Controls.IsNextEnabled) { Await ($s.TrySkipNextAsync()) ([bool]) | Out-Null } else { $key = 'down' } }
-          'prev'       { if ($s.GetPlaybackInfo().Controls.IsPreviousEnabled) { Await ($s.TrySkipPreviousAsync()) ([bool]) | Out-Null } else { $key = 'up' } }
+          # On YouTube Shorts the media session's next/previous does nothing (or is
+          # disabled). If the clip did not change, ask Blender to press Down / Up in
+          # the page instead, which is how Shorts scroll.
+          'next' {
+            $t0 = (Await ($s.TryGetMediaPropertiesAsync()) $PropsType).Title
+            if ($s.GetPlaybackInfo().Controls.IsNextEnabled) {
+              Await ($s.TrySkipNextAsync()) ([bool]) | Out-Null
+              Start-Sleep -Milliseconds 1200
+            }
+            if ((Await ($s.TryGetMediaPropertiesAsync()) $PropsType).Title -eq $t0) { $key = 'down' }
+          }
+          'prev' {
+            $t0 = (Await ($s.TryGetMediaPropertiesAsync()) $PropsType).Title
+            $moved = $false
+            if ($s.GetPlaybackInfo().Controls.IsPreviousEnabled) {
+              Await ($s.TrySkipPreviousAsync()) ([bool]) | Out-Null
+              Start-Sleep -Milliseconds 1200
+              # a normal video jumps back to its start: that counts as done
+              $moved = $s.GetTimelineProperties().Position.TotalSeconds -lt 3
+            }
+            if (-not $moved -and (Await ($s.TryGetMediaPropertiesAsync()) $PropsType).Title -eq $t0) { $key = 'up' }
+          }
         }
       }
       if ($key) {
@@ -148,7 +166,6 @@ def _press_in_browser(key, title):
     u32 = ctypes.WinDLL("user32")   # own function objects: __init__.py sets other argtypes
     EnumProc = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
     for fn, args in ((u32.EnumWindows, [EnumProc, wt.LPARAM]),
-                     (u32.EnumChildWindows, [wt.HWND, EnumProc, wt.LPARAM]),
                      (u32.IsWindowVisible, [wt.HWND]),
                      (u32.GetClassNameW, [wt.HWND, wt.LPWSTR, ctypes.c_int]),
                      (u32.GetWindowTextW, [wt.HWND, wt.LPWSTR, ctypes.c_int]),
@@ -175,15 +192,7 @@ def _press_in_browser(key, title):
         return False
     hwnd = target[0]
 
-    child = []
-    def find_child(h, _):
-        u32.GetClassNameW(h, cls, 64)
-        if cls.value == "Chrome_RenderWidgetHostHWND":
-            child.append(h)
-            return False
-        return True
-    u32.EnumChildWindows(hwnd, EnumProc(find_child), 0)
-    dest = child[0] if child else hwnd
+    dest = hwnd   # Chrome/Firefox take keyboard input on the top-level window
 
     down = 1 | (scan << 16) | (1 << 24)            # repeat 1, scan code, extended key
     up = down | (1 << 30) | (1 << 31)
