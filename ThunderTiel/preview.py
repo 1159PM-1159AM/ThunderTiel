@@ -9,14 +9,15 @@ window loses focus.
 """
 
 import os
-import bpy, gpu
+import bpy, gpu, blf
 import numpy as np
 from gpu_extras.batch import batch_for_shader
 
 WIDTH = 140          # logo width in pixels at 100% UI scale
 MARGIN = 10          # gap between the panel and the viewport's bottom-right corner
 LEAVE_DIST = 12      # pixels (at 100% UI scale) the mouse may move before the logo hides
-PAD = 10             # padding of the dark panel around the logo
+TEXT_SIZE = 14       # "ThunderTiel On/Off" label under the logo, px at 100% UI scale
+TEXT_GAP = 6         # space between the logo and the label
 
 # get_state(kind, area) -> bool, set by __init__: is the bird for this button "on"?
 get_state = None
@@ -63,20 +64,10 @@ def _draw():
     if tex is None:
         return
     r = bpy.context.region
-    x, y, w, h, pad = _shown["rect"]
+    x, y, w, h, s = _shown["rect"]
     x -= r.x
     y -= r.y
     gpu.state.blend_set('ALPHA')
-    # Tooltip-coloured panel behind the logo so it reads on any background.
-    try:
-        bg = tuple(bpy.context.preferences.themes[0].user_interface.wcol_tooltip.inner)
-    except Exception:
-        bg = (0.1, 0.1, 0.1, 0.9)
-    sh = gpu.shader.from_builtin('UNIFORM_COLOR')
-    sh.bind()
-    sh.uniform_float("color", bg)
-    batch_for_shader(sh, 'TRI_FAN', {"pos": (
-        (x - pad, y - pad), (x + w + pad, y - pad), (x + w + pad, y + h + pad), (x - pad, y + h + pad))}).draw(sh)
     sh = gpu.shader.from_builtin('IMAGE')
     sh.bind()
     sh.uniform_sampler("image", tex)
@@ -84,13 +75,25 @@ def _draw():
         "pos": ((x, y), (x + w, y), (x + w, y + h), (x, y + h)),
         "texCoord": ((0, 0), (1, 0), (1, 1), (0, 1))}).draw(sh)
     gpu.state.blend_set('NONE')
+    # Status label centred under the logo, with a shadow so it reads on any background.
+    text = "ThunderTiel On" if _shown["on"] else "ThunderTiel Off"
+    f = 0
+    blf.size(f, TEXT_SIZE * s)
+    tw = blf.dimensions(f, text)[0]
+    blf.position(f, x + (w - tw) / 2, y - TEXT_GAP * s - TEXT_SIZE * s * 0.8, 0)
+    v = 1.0 if _shown["on"] else 0.75
+    blf.color(f, v, v, v, 1.0)
+    blf.enable(f, blf.SHADOW)
+    blf.shadow(f, 3, 0.0, 0.0, 0.0, 0.9)
+    blf.shadow_offset(f, 1, -1)
+    blf.draw(f, text)
+    blf.disable(f, blf.SHADOW)
 
 
 def _place(screen, mx, my, logo_w, logo_h):
     """Bottom-right corner of the 3D Viewport: the hovered one (bird in an editor
     header), else the biggest one on screen (top-bar bird). Returns (area, rect)."""
     s = bpy.context.preferences.system.ui_scale
-    pad = PAD * s
     hover = next((a for a in screen.areas
                   if a.x <= mx < a.x + a.width and a.y <= my < a.y + a.height), None)
     if hover is not None and hover.type in {'VIEW_3D', 'IMAGE_EDITOR'}:
@@ -111,12 +114,13 @@ def _place(screen, mx, my, logo_w, logo_h):
             right = min(right, r.x)
     w = WIDTH * s
     h = w * logo_h / logo_w
-    m = pad + MARGIN * s
-    k = min(1.0, (right - win.x - 2 * m) / w, (win.height - 2 * m) / h)
+    m = MARGIN * s
+    label = (TEXT_SIZE + TEXT_GAP) * s
+    k = min(1.0, (right - win.x - 2 * m) / w, (win.height - 2 * m - label) / h)
     if k <= 0.25:
         return None, None
     w, h = w * k, h * k
-    return area, (right - m - w, win.y + m, w, h, pad)
+    return area, (right - m - w, win.y + m + label, w, h, s)
 
 
 def _hide():
