@@ -45,6 +45,15 @@ public static class TTWin {
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
   // A full-screen browser that had the focus for a moment can leave the taskbar
   // hidden behind it. Put every taskbar (main and other monitors) back on top.
+  static bool touched;   // the browser was pressed / focused during this skip
+  static IntPtr Tray() {
+    IntPtr t = IntPtr.Zero;
+    EnumWindows((h, l) => {
+      var sb = new StringBuilder(64); GetClassName(h, sb, 64);
+      if (sb.ToString() == "Shell_TrayWnd") { t = h; return false; }
+      return true; }, IntPtr.Zero);
+    return t;
+  }
   static void RaiseTaskbars() {
     EnumWindows((h, l) => {
       var sb = new StringBuilder(64); GetClassName(h, sb, 64); string c = sb.ToString();
@@ -136,6 +145,7 @@ public static class TTWin {
     bool wasTop = top == IntPtr.Zero || (GetWindowLong(top, -20) & 0x8) != 0;   // WS_EX_TOPMOST
     const uint NOMOVE = 0x2, NOSIZE = 0x1, NOACTIVATE = 0x10;
     if (!wasTop) SetWindowPos(top, new IntPtr(-1), 0, 0, 0, 0, NOMOVE | NOSIZE | NOACTIVATE);   // HWND_TOPMOST
+    touched = false;
     try { return SkipInner(title, forward); }
     finally {
       if (!wasTop) {
@@ -149,6 +159,12 @@ public static class TTWin {
         if (top != IntPtr.Zero && GetForegroundWindow() != top) Focus(top);
         RaiseTaskbars();
         Thread.Sleep(i < 3 ? 60 : 250);
+      }
+      // If the taskbar still thinks a full-screen window is in front, giving it the
+      // focus for a moment (like clicking it) makes it show itself again.
+      if (touched && top != IntPtr.Zero && GetForegroundWindow() == top) {
+        IntPtr tray = Tray();
+        if (tray != IntPtr.Zero) { Focus(tray); Thread.Sleep(30); Focus(top); RaiseTaskbars(); }
       }
     }
   }
@@ -168,6 +184,7 @@ public static class TTWin {
     // First try without switching windows. If the browser takes the focus anyway,
     // hand it straight back to Blender.
     IntPtr fg = GetForegroundWindow();
+    touched = true;
     if (InvokeQuiet(win, forward)) {
       for (int i = 0; i < 6; i++) {
         Thread.Sleep(25);
@@ -377,6 +394,10 @@ class _YTOp:
         global _loading
         if self.action in ("next", "prev"):
             with _lock:
+                # one skip at a time: presses while "Loading..." shows are ignored, so
+                # quick repeated clicks don't flip the browser's focus over and over
+                if _loading is not None and time.time() - _loading[0] < LOADING_TIMEOUT:
+                    return {'CANCELLED'}
                 _loading = (time.time(), _state.get("title") or "")
         _cmds.put(self.action)
         return {'FINISHED'}
