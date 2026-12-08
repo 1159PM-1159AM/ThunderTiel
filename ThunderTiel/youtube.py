@@ -95,10 +95,15 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
       } else {
         switch ($line) {
           'play_pause' { Await ($s.TryTogglePlayPauseAsync()) ([bool]) | Out-Null }
-          'next'       { $ok = $s.GetPlaybackInfo().Controls.IsNextEnabled -and (Await ($s.TrySkipNextAsync()) ([bool]))
-                         if (-not $ok) {
-                           $t = (Await ($s.TryGetMediaPropertiesAsync()) $PropsType).Title
-                           if ($t) { $skipErr = [TTWin]::Next($t) } } }
+          'next'       { # Chrome may say "done" yet do nothing (single video), so check the
+                         # title really changed before giving up on Windows' own skip.
+                         $t = (Await ($s.TryGetMediaPropertiesAsync()) $PropsType).Title
+                         $ok = $false
+                         if ($s.GetPlaybackInfo().Controls.IsNextEnabled -and (Await ($s.TrySkipNextAsync()) ([bool]))) {
+                           for ($i = 0; $i -lt 8 -and -not $ok; $i++) {
+                             Start-Sleep -Milliseconds 250
+                             $ok = (Await ($s.TryGetMediaPropertiesAsync()) $PropsType).Title -ne $t } }
+                         if (-not $ok -and $t) { $skipErr = [TTWin]::Next($t) } }
           'prev'       { if ($s.GetPlaybackInfo().Controls.IsPreviousEnabled) {
                            Await ($s.TrySkipPreviousAsync()) ([bool]) | Out-Null
                          } else {  # single video, no previous: start it over
