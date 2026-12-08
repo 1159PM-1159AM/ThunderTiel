@@ -42,6 +42,16 @@ public static class TTWin {
   [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
   [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint f);
   [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int i);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+  // A full-screen browser that had the focus for a moment can leave the taskbar
+  // hidden behind it. Put every taskbar (main and other monitors) back on top.
+  static void RaiseTaskbars() {
+    EnumWindows((h, l) => {
+      var sb = new StringBuilder(64); GetClassName(h, sb, 64); string c = sb.ToString();
+      if (c == "Shell_TrayWnd" || c == "Shell_SecondaryTrayWnd")
+        SetWindowPos(h, new IntPtr(-1), 0, 0, 0, 0, 0x2 | 0x1 | 0x10);   // TOPMOST, no move/size/activate
+      return true; }, IntPtr.Zero);
+  }
   [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int c);
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, IntPtr p);
   [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
@@ -132,6 +142,7 @@ public static class TTWin {
         Thread.Sleep(50);
         SetWindowPos(top, new IntPtr(-2), 0, 0, 0, 0, NOMOVE | NOSIZE | NOACTIVATE);   // HWND_NOTOPMOST
       }
+      RaiseTaskbars();
     }
   }
   static string SkipInner(string title, bool forward) {
