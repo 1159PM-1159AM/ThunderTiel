@@ -23,19 +23,23 @@ import sys, bpy
 
 SUPPORTED = sys.platform == "win32"
 
-KEYS = [   # (enum id, label, virtual-key code)
-    ('NONE', "Off", 0),
-    ('CAPSLOCK', "Caps Lock", 0x14),
-    ('RCTRL', "Right Ctrl", 0xA3),
-    ('SCROLLLOCK', "Scroll Lock", 0x91),
-    ('PAUSE', "Pause", 0x13),
-    ('INSERT', "Insert", 0x2D),
-]
-DEFAULT_KEY = 'CAPSLOCK'
+DEFAULT_VK = 0x14   # Caps Lock; any key can be picked in Preferences (0 = off)
+
+NAMES = {0x08: "Backspace", 0x09: "Tab", 0x0D: "Enter", 0x13: "Pause", 0x14: "Caps Lock",
+         0x1B: "Esc", 0x20: "Space", 0x21: "Page Up", 0x22: "Page Down", 0x23: "End",
+         0x24: "Home", 0x25: "Left", 0x26: "Up", 0x27: "Right", 0x28: "Down",
+         0x2C: "Print Screen", 0x2D: "Insert", 0x2E: "Delete", 0x5B: "Left Win", 0x5C: "Right Win",
+         0x5D: "Menu", 0x90: "Num Lock", 0x91: "Scroll Lock",
+         0xA0: "Left Shift", 0xA1: "Right Shift", 0xA2: "Left Ctrl", 0xA3: "Right Ctrl",
+         0xA4: "Left Alt", 0xA5: "Right Alt", 0xC0: "` (Grave)"}
+NAMES.update({0x30 + i: str(i) for i in range(10)})
+NAMES.update({0x41 + i: chr(0x41 + i) for i in range(26)})
+NAMES.update({0x60 + i: "Numpad " + str(i) for i in range(10)})
+NAMES.update({0x70 + i: "F%d" % (i + 1) for i in range(24)})
 
 
-def vk_of(key_id):
-    return next((vk for k, _, vk in KEYS if k == key_id), 0)
+def key_name(vk):
+    return "Off" if not vk else NAMES.get(vk, "Key 0x%02X" % vk)
 
 
 _h = {"on": False, "focus": None, "blender": [], "was_top": set(), "pinned": 0, "pin_prev": 0, "pin_was_top": False}
@@ -59,6 +63,7 @@ if SUPPORTED:
         (u32.GetWindowThreadProcessId, wt.DWORD, [P, ctypes.POINTER(wt.DWORD)]),
         (u32.AttachThreadInput, wt.BOOL, [wt.DWORD, wt.DWORD, wt.BOOL]),
         (k32.GetCurrentThreadId, wt.DWORD, []),
+        (u32.GetAsyncKeyState, ctypes.c_short, [ctypes.c_int]),
     ]:
         fn.restype, fn.argtypes = res, args
 
@@ -166,3 +171,68 @@ def stop():
             _focus(target)
         except Exception as e:
             print("ThunderTiel: could not focus Blender:", e)
+
+
+# ---------------------------------------------------------------- picking the key
+
+GENERIC = {0x10, 0x11, 0x12}       # Shift / Ctrl / Alt without left or right: use the L/R code instead
+MOUSE = {0x01, 0x02, 0x04, 0x05, 0x06}
+
+
+def pressed_vk():
+    """Windows virtual-key code of a key held down right now, or 0."""
+    if not SUPPORTED:
+        return 0
+    for vk in range(0x08, 0xFF):
+        if vk not in GENERIC and vk not in MOUSE and u32.GetAsyncKeyState(vk) & 0x8000:
+            return vk
+    return 0
+
+
+_picking = {"on": False}
+
+
+def picking():
+    return _picking["on"]
+
+
+class WM_OT_thundertiel_pick_hold_key(bpy.types.Operator):
+    bl_idname = "wm.thundertiel_pick_hold_key"
+    bl_label = "Pick Hold Key"
+    bl_description = ("Press the key to hold for controlling the window behind Blender. "
+                      "Esc or right-click cancels")
+
+    def _redraw(self, context):
+        for w in context.window_manager.windows:
+            for a in w.screen.areas:
+                a.tag_redraw()
+
+    def invoke(self, context, event):
+        if not SUPPORTED:
+            return {'CANCELLED'}
+        _picking["on"] = True
+        self._redraw(context)
+        context.window_manager.modal_handler_add(self)
+        return {'RUNNING_MODAL'}
+
+    def _done(self, context):
+        _picking["on"] = False
+        self._redraw(context)
+
+    def modal(self, context, event):
+        if event.type in {'ESC', 'RIGHTMOUSE'} and event.value == 'PRESS':
+            self._done(context)
+            return {'CANCELLED'}
+        if event.value != 'PRESS' or 'MOUSE' in event.type or event.type.startswith(('WHEEL', 'TRACKPAD', 'TIMER', 'NDOF')):
+            return {'RUNNING_MODAL'}
+        vk = pressed_vk()
+        if not vk:
+            return {'RUNNING_MODAL'}
+        addon = context.preferences.addons.get(__package__)
+        if addon and addon.preferences:
+            addon.preferences.hold_vk = vk
+        self._done(context)
+        return {'FINISHED'}
+
+
+classes = (WM_OT_thundertiel_pick_hold_key,)

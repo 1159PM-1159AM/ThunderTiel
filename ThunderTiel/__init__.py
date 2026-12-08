@@ -862,13 +862,8 @@ class ThunderTielPreferences(bpy.types.AddonPreferences):
         name="Show Media Controls",
         description="Show the song bar and play buttons in the 3D Viewport header",
         default=True, update=lambda s, c: youtube.set_enabled(s.show_youtube))
-    hold_key: bpy.props.EnumProperty(
-        name="Hold to Control Window Behind",
-        description="While this key is held down (with ThunderTiel on and Blender in front), "
-                    "the mouse goes through Blender to the window behind it, or to the pinned "
-                    "window of the area under the mouse. Let go to return to Blender",
-        items=[(k, label, "") for k, label, _ in hold.KEYS],
-        default=hold.DEFAULT_KEY, update=lambda s, c: snip.set_hold_key(hold.vk_of(s.hold_key)))
+    hold_vk: bpy.props.IntProperty(   # Windows virtual-key code, 0 = off; set with the Pick button
+        default=hold.DEFAULT_VK, min=0, max=254, update=lambda s, c: snip.set_hold_key(s.hold_vk))
 
     def draw(self, context):
         col = self.layout.column()
@@ -877,7 +872,16 @@ class ThunderTielPreferences(bpy.types.AddonPreferences):
         col.label(text="Blender is hidden from screenshots/screen sharing while ThunderTiel is on.", icon='INFO')
         col.prop(self, "show_youtube")
         col.label(text="F1 (Snipaste) shows Blender to the screenshot for a moment.", icon='RESTRICT_RENDER_OFF')
-        col.prop(self, "hold_key")
+        row = col.row(align=True)
+        row.label(text="Hold to Control Window Behind:")
+        sub = row.row(align=True)
+        sub.operator(hold.WM_OT_thundertiel_pick_hold_key.bl_idname,
+                     text="Press a key... (Esc cancels)" if hold.picking() else hold.key_name(self.hold_vk),
+                     icon='EVENT_ESC' if hold.picking() else 'KEYINGSET', depress=hold.picking())
+        if self.hold_vk:
+            op = sub.operator("wm.context_set_int", text="", icon='X')
+            op.data_path, op.value = "preferences.addons[\"%s\"].preferences.hold_vk" % __package__, 0
+        col.label(text="While ThunderTiel is on and Blender is in front, this key no longer reaches Blender.", icon='INFO')
         err = snip.error() if SUPPORTED else ""
         if err:
             col.label(text="F1 helper: " + err, icon='ERROR')
@@ -918,7 +922,7 @@ _register_classes, _unregister_classes = bpy.utils.register_classes_factory((
     THUNDERTIEL_OT_toggle_keep_models,
     THUNDERTIEL_OT_toggle_area,
     ThunderTielPreferences,
-))
+) + hold.classes)
 _icons = None
 
 def load_icons():
@@ -956,9 +960,9 @@ def register():
     addon = bpy.context.preferences.addons.get(__package__)
     if addon and addon.preferences:
         youtube.set_enabled(addon.preferences.show_youtube)
-        snip.set_hold_key(hold.vk_of(addon.preferences.hold_key))
+        snip.set_hold_key(addon.preferences.hold_vk)
     else:
-        snip.set_hold_key(hold.vk_of(hold.DEFAULT_KEY))
+        snip.set_hold_key(hold.DEFAULT_VK)
     bpy.types.WindowManager.thundertiel_props = bpy.props.PointerProperty(type=ThunderTielProps)
     for header, fn in HEADER_HOOKS:
         header.append(fn)
