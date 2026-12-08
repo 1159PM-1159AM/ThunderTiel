@@ -142,7 +142,14 @@ public static class TTWin {
         Thread.Sleep(50);
         SetWindowPos(top, new IntPtr(-2), 0, 0, 0, 0, NOMOVE | NOSIZE | NOACTIVATE);   // HWND_NOTOPMOST
       }
-      RaiseTaskbars();
+      // Windows hides the taskbar while a full-screen window has the focus, and decides
+      // that a moment later, so: make sure Blender really has the focus back, then put
+      // the taskbar on top a few times over the next second.
+      for (int i = 0; i < 6; i++) {
+        if (top != IntPtr.Zero && GetForegroundWindow() != top) Focus(top);
+        RaiseTaskbars();
+        Thread.Sleep(i < 3 ? 60 : 250);
+      }
     }
   }
   static string SkipInner(string title, bool forward) {
