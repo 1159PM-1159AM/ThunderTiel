@@ -1,20 +1,20 @@
 # Pin a window: the see-through view shows only that window (YouTube, PureRef, any
 # app), and nothing else covers it.
 #
-# How: the capture already sees every window behind Blender. While Blender is the
-# active window, the pinned window is kept directly behind Blender in the window
-# stack, so no other window sits between them, and the backdrop is drawn only
-# inside the pinned window's rectangle. The rest of the viewport keeps Blender's
-# own background. Video keeps playing, since Desktop Duplication still sees it.
+# How: while a window is pinned, the capture thread takes that window's own image
+# with Windows Graphics Capture (wgc.py) instead of the screen, so windows on top
+# of it don't show, and draws it where the window really is on screen. The rest
+# of the viewport keeps Blender's own background. If Windows Graphics Capture is
+# not available, the normal screen capture is used, limited to the window's
+# rectangle (other windows on top of it then show).
 #
 # The pin lasts for this Blender session. It is cleared when the window closes.
 
-import bpy, sys, time
+import bpy, sys
 
 SUPPORTED = sys.platform == "win32"
 
-_pin = {"hwnd": 0, "last_order": 0.0}
-ORDER_EVERY = 0.2   # seconds between checks that the pinned window is still right behind Blender
+_pin = {"hwnd": 0}
 
 if SUPPORTED:
     import ctypes
@@ -27,7 +27,6 @@ if SUPPORTED:
         (u32.IsWindowVisible, wt.BOOL, [P]),
         (u32.IsIconic, wt.BOOL, [P]),
         (u32.GetWindow, P, [P, wt.UINT]),
-        (u32.GetForegroundWindow, P, []),
         (u32.GetWindowTextLengthW, ctypes.c_int, [P]),
         (u32.GetWindowTextW, ctypes.c_int, [P, wt.LPWSTR, ctypes.c_int]),
         (u32.GetClassNameW, ctypes.c_int, [P, wt.LPWSTR, ctypes.c_int]),
@@ -35,19 +34,17 @@ if SUPPORTED:
         (u32.GetWindowRect, wt.BOOL, [P, ctypes.POINTER(wt.RECT)]),
         (u32.GetWindowThreadProcessId, wt.DWORD, [P, ctypes.POINTER(wt.DWORD)]),
         (u32.ShowWindow, wt.BOOL, [P, ctypes.c_int]),
-        (u32.SetWindowPos, wt.BOOL, [P, P, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wt.UINT]),
         (dwm.DwmGetWindowAttribute, ctypes.c_long, [P, wt.DWORD, P, wt.DWORD]),
     ]:
         fn.restype, fn.argtypes = res, args
     _EnumProc = ctypes.WINFUNCTYPE(wt.BOOL, P, P)
     u32.EnumWindows.restype, u32.EnumWindows.argtypes = wt.BOOL, [_EnumProc, P]
 
-    GW_HWNDNEXT, GW_OWNER = 2, 4
+    GW_OWNER = 4
     GWL_EXSTYLE = -20
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST = 0x80, 0x8
+    WS_EX_TOOLWINDOW = 0x80
     DWMWA_EXTENDED_FRAME_BOUNDS, DWMWA_CLOAKED = 9, 14
     SW_SHOWNOACTIVATE = 4
-    SWP_NOSIZE, SWP_NOMOVE, SWP_NOACTIVATE = 0x1, 0x2, 0x10
     SKIP_CLASSES = {"Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "GHOST_WindowClass"}
 
     def _text(hwnd):
@@ -96,27 +93,16 @@ if SUPPORTED:
             u32.GetWindowRect(hwnd, ctypes.byref(rc))
         return rc.left, rc.top, rc.right, rc.bottom
 
-    def keep_behind(blender_hwnds, hwnd):
-        """While a Blender window is active, put `hwnd` right behind Blender's
-        windows, so no other app's window sits between them (and none covers it in
-        the capture). Owned popups of the pinned window may stay on top of it."""
-        fg = u32.GetForegroundWindow()
-        if not fg or fg not in blender_hwnds or u32.IsIconic(hwnd):
-            return
-        if u32.GetWindowLongW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST:
-            return   # always-on-top windows are already above everything (and must stay so)
-        # The last Blender window in the run that starts at the active one.
-        after, h = fg, u32.GetWindow(fg, GW_HWNDNEXT)
-        while h:
-            if h == hwnd:
-                return   # already right behind Blender
-            if u32.IsWindowVisible(h) and u32.GetWindow(h, GW_OWNER) != hwnd:
-                if h not in blender_hwnds:
-                    break
-                after = h
-            h = u32.GetWindow(h, GW_HWNDNEXT)
-        u32.SetWindowPos(hwnd, after, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE)
-
+    def capture_rect(hwnd, iw, ih):
+        """Screen rect of a window image iw x ih from Windows Graphics Capture:
+        the visible frame, or the full window rect (with the invisible resize
+        border) if that matches the image size better."""
+        vis = window_rect(hwnd)
+        rc = wt.RECT()
+        u32.GetWindowRect(hwnd, ctypes.byref(rc))
+        full = (rc.left, rc.top, rc.right, rc.bottom)
+        d = lambda r: abs(r[2] - r[0] - iw) + abs(r[3] - r[1] - ih)
+        return full if d(full) < d(vis) else vis
 
 def pinned():
     """HWND of the pinned window, or 0. Clears the pin once the window is gone."""
@@ -124,6 +110,11 @@ def pinned():
     if h and SUPPORTED and not u32.IsWindow(h):
         _pin["hwnd"] = h = 0
     return h
+
+
+def pinned_raw():
+    """The pinned HWND as set, for the capture thread (no checks)."""
+    return _pin["hwnd"]
 
 
 def pinned_title():
@@ -142,19 +133,7 @@ def show_rect():
     return window_rect(h)
 
 
-def tick(blender_hwnds):
-    """Called from the see-through redraw timer."""
-    h = pinned()
-    if not h:
-        return
-    now = time.monotonic()
-    if now - _pin["last_order"] >= ORDER_EVERY:
-        _pin["last_order"] = now
-        keep_behind(set(blender_hwnds), h)
-
-
 def _changed(context):
-    _pin["last_order"] = 0.0
     for w in context.window_manager.windows:
         for a in w.screen.areas:
             if a.type in {'VIEW_3D', 'IMAGE_EDITOR'}:

@@ -21,7 +21,7 @@ REDRAW_FPS = 60      # how often the viewport is refreshed with a new frame
 
 if SUPPORTED:
     import ctypes
-    from . import dda
+    from . import dda, wgc
     from ctypes import wintypes as wt
 
     u32, g32 = ctypes.windll.user32, ctypes.windll.gdi32
@@ -193,6 +193,7 @@ def capture_loop(stop):
     dups, use_gdi = {}, False        # HMONITOR -> DesktopDuplicator (one per monitor in use)
     grabbers, bgra, serial, last_rects = {}, {}, 0, {}
     rect_mons = {}                   # region ptr -> HMONITORs its rect overlaps
+    win_cap, win_hwnd, win_failed, win_rect = None, 0, set(), None   # pinned window (wgc.py)
     try:
         while not stop.wait(1.0 / CAPTURE_FPS):
             if _state["paused"]:
@@ -203,6 +204,47 @@ def capture_loop(stop):
                 continue
             changed = rects != last_rects
             last_rects = rects
+
+            # Pinned window: its own image, so nothing on top of it shows.
+            ph = pin.pinned_raw()
+            if ph != win_hwnd:
+                if win_cap is not None:
+                    win_cap.close()
+                win_cap, win_hwnd, win_rect = None, ph, None
+                if ph and ph not in win_failed:
+                    try:
+                        win_cap = wgc.WindowCapture(ph)
+                    except Exception as e:
+                        print("ThunderTiel: window capture unavailable, pinned window may be covered:", e)
+                        win_failed.add(ph)
+                changed = True
+            if win_cap is not None:
+                try:
+                    changed |= win_cap.update()
+                except Exception as e:
+                    print("ThunderTiel: window capture stopped:", e)
+                    win_cap.close()
+                    win_cap = None
+                    win_failed.add(ph)
+                    continue
+                img = win_cap.image
+                if img is None:
+                    continue
+                wr = pin.capture_rect(ph, img.shape[1], img.shape[0])
+                changed |= wr != win_rect
+                win_rect = wr
+                if not changed:
+                    continue
+                for key, (sx, sy, w, h) in rects.items():
+                    a = bgra.get(key)
+                    if a is None or a.shape[:2] != (h, w):
+                        a = bgra[key] = np.empty((h, w, 4), dtype=np.uint8)
+                    wgc.place(img, wr, sx, sy, w, h, a)
+                    f = a.astype(np.float32)
+                    serial += 1
+                    with _state["lock"]:
+                        _state["frames"][key] = (f, serial)
+                continue
 
             if not use_gdi:
                 # Every viewport (main window or a floating window) may sit on
@@ -261,6 +303,8 @@ def capture_loop(stop):
                     if key in grabbers:
                         grabbers.pop(key).free()
     finally:
+        if win_cap is not None:
+            win_cap.close()
         for g in grabbers.values():
             g.free()
         for d in dups.values():
@@ -490,9 +534,7 @@ def redraw_tick():
 
 
 def update_show_rects(rects, areas):
-    """Pinned window: limit each area's backdrop to the window's rectangle, and
-    keep the window right behind Blender (see pin.py)."""
-    pin.tick(_state["excluded"])
+    """Pinned window: limit each area's backdrop to the window's rectangle (see pin.py)."""
     pr = pin.show_rect()
     show = {}
     if pr is not None:
