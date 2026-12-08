@@ -179,7 +179,8 @@ _state = {"hwnd": None, "handler": None, "timer_on": False,
           "rects": {},      # region ptr -> (sx, sy, w, h) screen rect, written by main thread
           "frames": {},     # region ptr -> [float32 array, serial], written by capture thread
           "uploaded": {},   # region ptr -> (serial, GPUTexture), main thread only
-          "show": {},       # region ptr -> region 0..1 rect to draw in (pinned window), None = nothing
+          "show": {},
+          "rect_pins": {},  # region ptr -> HWND pinned in its area, written by main thread       # region ptr -> region 0..1 rect to draw in (pinned window), None = nothing
           "paused": False,  # True while Blender is shown to a Snipaste screenshot: keep the last frame
           "thread": None, "stop": None, "lock": threading.Lock()}
 
@@ -193,62 +194,77 @@ def capture_loop(stop):
     dups, use_gdi = {}, False        # HMONITOR -> DesktopDuplicator (one per monitor in use)
     grabbers, bgra, serial, last_rects = {}, {}, 0, {}
     rect_mons = {}                   # region ptr -> HMONITORs its rect overlaps
-    win_cap, win_hwnd, win_failed, win_rect = None, 0, set(), None   # pinned window (wgc.py)
+    caps, cap_failed, cap_rects = {}, set(), {}   # pinned windows: HWND -> wgc.WindowCapture / failed / screen rect
+    last_pins = {}
     try:
         while not stop.wait(1.0 / CAPTURE_FPS):
             if _state["paused"]:
                 continue          # Blender is visible to capture now: grabbing would show Blender itself
             with _state["lock"]:
-                rects = dict(_state["rects"])
-            if not rects:
+                all_rects = dict(_state["rects"])
+                pins = dict(_state["rect_pins"])
+            if not all_rects:
                 continue
-            changed = rects != last_rects
-            last_rects = rects
+            changed = all_rects != last_rects or pins != last_pins
+            last_rects, last_pins = all_rects, pins
 
-            # Pinned window: its own image, so nothing on top of it shows.
-            ph = pin.pinned_raw()
-            if ph != win_hwnd:
-                if win_cap is not None:
-                    win_cap.close()
-                win_cap, win_hwnd, win_rect = None, ph, None
-                if ph and ph not in win_failed:
+            # Regions whose area has a pinned window get that window's own image,
+            # so nothing on top of it shows (wgc.py). Each area may pin another window.
+            wanted = {h for h in pins.values() if h and h not in cap_failed}
+            for h in list(caps):
+                if h not in wanted:
+                    caps.pop(h).close()
+                    cap_rects.pop(h, None)
+            fresh = set()     # HWNDs with a new image or a new position
+            for h in wanted:
+                cap = caps.get(h)
+                if cap is None:
                     try:
-                        win_cap = wgc.WindowCapture(ph)
+                        cap = caps[h] = wgc.WindowCapture(h)
                     except Exception as e:
                         print("ThunderTiel: window capture unavailable, pinned window may be covered:", e)
-                        win_failed.add(ph)
-                changed = True
-            if win_cap is not None:
+                        cap_failed.add(h)
+                        continue
                 try:
-                    changed |= win_cap.update()
+                    new = cap.update()
                 except Exception as e:
                     print("ThunderTiel: window capture stopped:", e)
-                    win_cap.close()
-                    win_cap = None
-                    win_failed.add(ph)
+                    caps.pop(h).close()
+                    cap_failed.add(h)
                     continue
-                if not win_cap.size[0]:
-                    continue      # no frame yet
-                wr = pin.capture_rect(ph, *win_cap.size)
-                changed |= wr != win_rect
-                win_rect = wr
-                if not changed:
+                if cap.size[0]:
+                    wr = pin.capture_rect(h, *cap.size)
+                    if new or wr != cap_rects.get(h):
+                        fresh.add(h)
+                    cap_rects[h] = wr
+            for key, (sx, sy, w, h) in all_rects.items():
+                ph = pins.get(key)
+                cap = caps.get(ph)
+                if cap is None or not cap.size[0] or not (changed or ph in fresh):
                     continue
-                for key, (sx, sy, w, h) in rects.items():
-                    a = bgra.get(key)
-                    if a is None or a.shape[:2] != (h, w):
-                        a = bgra[key] = np.empty((h, w, 4), dtype=np.uint8)
-                    win_cap.read(wr, sx, sy, w, h, a)
-                    f = a.astype(np.float32)
-                    serial += 1
-                    with _state["lock"]:
-                        _state["frames"][key] = (f, serial)
+                a = bgra.get(key)
+                if a is None or a.shape[:2] != (h, w):
+                    a = bgra[key] = np.empty((h, w, 4), dtype=np.uint8)
+                cap.read(cap_rects[ph], sx, sy, w, h, a)
+                f = a.astype(np.float32)
+                serial += 1
+                with _state["lock"]:
+                    _state["frames"][key] = (f, serial)
+
+            # Everything else: the screen behind Blender.
+            rects = {k: r for k, r in all_rects.items() if pins.get(k) not in caps}
+            for key in list(bgra):
+                if key not in all_rects:
+                    bgra.pop(key, None)
+                    if key in grabbers:
+                        grabbers.pop(key).free()
+            if not rects:
                 continue
 
             if not use_gdi:
                 # Every viewport (main window or a floating window) may sit on
                 # any monitor, or across two: duplicate each monitor in use.
-                if changed or not rect_mons:
+                if changed or rect_mons.keys() != rects.keys():
                     rect_mons = {k: dda.monitors_of_rect(*r) for k, r in rects.items()}
                 needed = {m for ms in rect_mons.values() for m in ms}
                 for m in list(dups):
@@ -296,14 +312,9 @@ def capture_loop(stop):
                 serial += 1
                 with _state["lock"]:
                     _state["frames"][key] = (f, serial)
-            for key in list(bgra):
-                if key not in rects:
-                    bgra.pop(key, None)
-                    if key in grabbers:
-                        grabbers.pop(key).free()
     finally:
-        if win_cap is not None:
-            win_cap.close()
+        for c in caps.values():
+            c.close()
         for g in grabbers.values():
             g.free()
         for d in dups.values():
@@ -520,7 +531,9 @@ def redraw_tick():
         for k in list(_state["uploaded"]):
             if k not in rects:
                 del _state["uploaded"][k]
-        update_show_rects(rects, areas)
+        pins = update_show_rects(rects, areas)
+        with _state["lock"]:
+            _state["rect_pins"] = pins
         for k, area in areas.items():
             up = _state["uploaded"].get(k)
             if k in fresh and (up is None or up[0] != fresh[k]):
@@ -533,22 +546,28 @@ def redraw_tick():
 
 
 def update_show_rects(rects, areas):
-    """Pinned window: limit each area's backdrop to the window's rectangle (see pin.py)."""
-    pr = pin.show_rect()
-    show = {}
-    if pr is not None:
-        for k, (sx, sy, w, h) in rects.items():
-            if not pr:
-                show[k] = None
-                continue
-            l, t, r, b = pr
-            # screen rect (top-down) -> region 0..1, bottom-up
-            s = ((l - sx) / w, (sy + h - b) / h, (r - sx) / w, (sy + h - t) / h)
-            show[k] = s if s[0] < 1 and s[1] < 1 and s[2] > 0 and s[3] > 0 else None
+    """Pinned windows (each area has its own, see pin.py): limit each area's
+    backdrop to its pinned window's rectangle, and tell the capture thread
+    which window each region shows. Returns region ptr -> pinned HWND."""
+    show, pins = {}, {}
+    for k, (sx, sy, w, h) in rects.items():
+        ak = areas[k].as_pointer()
+        pr = pin.show_rect(ak)
+        if pr is None:
+            continue
+        pins[k] = pin.pinned(ak)
+        if not pr:
+            show[k] = None
+            continue
+        l, t, r, b = pr
+        # screen rect (top-down) -> region 0..1, bottom-up
+        s = ((l - sx) / w, (sy + h - b) / h, (r - sx) / w, (sy + h - t) / h)
+        show[k] = s if s[0] < 1 and s[1] < 1 and s[2] > 0 and s[3] > 0 else None
     if show != _state["show"]:
         _state["show"] = show
         for k, area in areas.items():
             area.tag_redraw()
+    return pins
 
 
 # ================================================================ on / off
@@ -628,6 +647,7 @@ def set_enabled(on):
         with _state["lock"]:
             _state["frames"].clear()
             _state["rects"] = {}
+            _state["rect_pins"] = {}
         _state["uploaded"].clear()
         _state["show"] = {}
         if _on_depsgraph_update in bpy.app.handlers.depsgraph_update_post:
@@ -720,12 +740,14 @@ def draw_area_button(s, c):
     ic = _icons.get("bird_on" if on else "bird_off") if _icons else None
     kw = {"icon_value": ic.icon_id} if ic else {"icon": 'HIDE_OFF' if on else 'HIDE_ON'}
     s.layout.operator(THUNDERTIEL_OT_toggle_area.bl_idname, text="", emboss=False, depress=on, **kw)
+    if c.area.type == 'IMAGE_EDITOR' and SUPPORTED:
+        pin.draw_button(s.layout, c.area)   # the 3D Viewport has its own, by the media controls
 
 def _draw_pin_button(layout, context):
     """Pin button in the 3D Viewport header, left of the media controls, while ThunderTiel is on."""
     p = getattr(context.window_manager, "thundertiel_props", None)
-    if SUPPORTED and p is not None and p.see_through:
-        pin.draw_button(layout)
+    if SUPPORTED and p is not None and p.see_through and context.area is not None:
+        pin.draw_button(layout, context.area)
         layout.separator(factor=1)
         return True
     return False

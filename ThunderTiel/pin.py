@@ -8,13 +8,14 @@
 # not available, the normal screen capture is used, limited to the window's
 # rectangle (other windows on top of it then show).
 #
-# The pin lasts for this Blender session. It is cleared when the window closes.
+# Each 3D Viewport / Image Editor area has its own pin (or none).
+# Pins last for this Blender session. A pin is cleared when its window closes.
 
 import bpy, sys
 
 SUPPORTED = sys.platform == "win32"
 
-_pin = {"hwnd": 0}
+_pins = {}   # area.as_pointer() -> HWND pinned in that area (each 3D Viewport / Image Editor has its own)
 
 if SUPPORTED:
     import ctypes
@@ -104,28 +105,24 @@ if SUPPORTED:
         d = lambda r: abs(r[2] - r[0] - iw) + abs(r[3] - r[1] - ih)
         return full if d(full) < d(vis) else vis
 
-def pinned():
-    """HWND of the pinned window, or 0. Clears the pin once the window is gone."""
-    h = _pin["hwnd"]
+def pinned(area_key):
+    """HWND pinned in an area (area.as_pointer()), or 0. Clears the pin once the window is gone."""
+    h = _pins.get(area_key, 0)
     if h and SUPPORTED and not u32.IsWindow(h):
-        _pin["hwnd"] = h = 0
+        _pins.pop(area_key, None)
+        h = 0
     return h
 
 
-def pinned_raw():
-    """The pinned HWND as set, for the capture thread (no checks)."""
-    return _pin["hwnd"]
-
-
-def pinned_title():
-    h = pinned()
+def pinned_title(area_key):
+    h = pinned(area_key)
     return _text(h) if h else ""
 
 
-def show_rect():
-    """Screen rect the backdrop is limited to: None = no pin (show everything),
+def show_rect(area_key):
+    """Screen rect an area's backdrop is limited to: None = no pin (show everything),
     () = pinned window is minimised (show nothing), else (l, t, r, b)."""
-    h = pinned()
+    h = pinned(area_key)
     if not h:
         return None
     if u32.IsIconic(h) or not u32.IsWindowVisible(h):
@@ -147,13 +144,14 @@ def _short(title, n=40):
 class WM_OT_thundertiel_pin(bpy.types.Operator):
     bl_idname = "wm.thundertiel_pin"
     bl_label = "Pin Window"
-    bl_description = "Show only this window through the see-through view, with no other window covering it"
+    bl_description = "Show only this window through the see-through view of this area, with no other window covering it"
 
     hwnd: bpy.props.StringProperty(options={'HIDDEN', 'SKIP_SAVE'})
+    area: bpy.props.StringProperty(options={'HIDDEN', 'SKIP_SAVE'})
 
     def execute(self, context):
         try:
-            h = int(self.hwnd)
+            h, area = int(self.hwnd), int(self.area)
         except ValueError:
             return {'CANCELLED'}
         if not SUPPORTED or not u32.IsWindow(h):
@@ -161,7 +159,7 @@ class WM_OT_thundertiel_pin(bpy.types.Operator):
             return {'CANCELLED'}
         if u32.IsIconic(h):
             u32.ShowWindow(h, SW_SHOWNOACTIVATE)   # un-minimise without taking the focus from Blender
-        _pin["hwnd"] = h
+        _pins[area] = h
         _changed(context)
         return {'FINISHED'}
 
@@ -169,10 +167,15 @@ class WM_OT_thundertiel_pin(bpy.types.Operator):
 class WM_OT_thundertiel_unpin(bpy.types.Operator):
     bl_idname = "wm.thundertiel_unpin"
     bl_label = "Unpin Window"
-    bl_description = "See everything behind Blender again"
+    bl_description = "See everything behind Blender again in this area"
+
+    area: bpy.props.StringProperty(options={'HIDDEN', 'SKIP_SAVE'})
 
     def execute(self, context):
-        _pin["hwnd"] = 0
+        try:
+            _pins.pop(int(self.area), None)
+        except ValueError:
+            return {'CANCELLED'}
         _changed(context)
         return {'FINISHED'}
 
@@ -186,9 +189,12 @@ class THUNDERTIEL_MT_pin(bpy.types.Menu):
         if not SUPPORTED:
             layout.label(text="Windows only")
             return
-        cur = pinned()
+        if context.area is None:
+            return
+        area = str(context.area.as_pointer())
+        cur = pinned(context.area.as_pointer())
         if cur:
-            layout.operator(WM_OT_thundertiel_unpin.bl_idname, text="Unpin", icon='UNPINNED')
+            layout.operator(WM_OT_thundertiel_unpin.bl_idname, text="Unpin", icon='UNPINNED').area = area
             layout.separator()
         wins = list_windows()
         if not wins:
@@ -196,12 +202,12 @@ class THUNDERTIEL_MT_pin(bpy.types.Menu):
         for h, title in wins[:40]:
             op = layout.operator(WM_OT_thundertiel_pin.bl_idname, text=_short(title),
                                  icon='PINNED' if h == cur else 'WINDOW', depress=h == cur)
-            op.hwnd = str(h)
+            op.hwnd, op.area = str(h), area
 
 
-def draw_button(layout):
-    """Pin button for the 3D Viewport header (before the media controls)."""
-    title = pinned_title()
+def draw_button(layout, area):
+    """Pin button for an area's header (3D Viewport: before the media controls)."""
+    title = pinned_title(area.as_pointer())
     row = layout.row(align=True)
     row.menu(THUNDERTIEL_MT_pin.bl_idname, text=_short(title, 14) if title else "",
              icon='PINNED' if title else 'UNPINNED')
@@ -216,6 +222,6 @@ def register():
 
 
 def unregister():
-    _pin["hwnd"] = 0
+    _pins.clear()
     for c in reversed(classes):
         bpy.utils.unregister_class(c)
