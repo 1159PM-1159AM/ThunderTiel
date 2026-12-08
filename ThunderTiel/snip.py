@@ -17,9 +17,14 @@ The helper runs outside Blender, so its keyboard hook keeps answering Windows
 at once even while Blender is busy (a hook inside Blender's Python was timed
 out by Windows). If Blender does not answer within 0.7 s, the helper passes F1
 on anyway, so F1 is never lost. When ThunderTiel is off, F1 is left alone.
+
+The same helper also watches the hold-to-control key (hold.py): pressed while
+Blender is in front and ThunderTiel is on, the key is swallowed (its repeats
+and its release too, wherever the focus has gone meanwhile) and the helper
+tells Blender "HOLD 1" / "HOLD 0".
 """
 
-import bpy, sys, time, base64, threading, subprocess
+import bpy, os, sys, time, base64, threading, subprocess, collections
 
 WAIT_SHOW = 0.1      # s after showing Blender before Snipaste gets F1
 WAIT_AFTER = 0.25    # s after Snipaste's overlay appears before hiding Blender again
@@ -37,6 +42,8 @@ public static class ThunderTielF1 {
     [DllImport("user32.dll")] static extern int GetMessage(out MSG m, IntPtr h, uint a, uint b);
     [DllImport("kernel32.dll")] static extern IntPtr GetModuleHandle(string n);
     [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
     [StructLayout(LayoutKind.Sequential)] struct MSG { public IntPtr h; public uint m; public IntPtr w; public IntPtr l; public uint t; public int x; public int y; }
     [StructLayout(LayoutKind.Sequential)] struct KB { public uint vk; public uint scan; public uint flags; public uint time; public IntPtr extra; }
     const uint VK_F1 = 0x70, LLKHF_INJECTED = 0x10;
@@ -44,11 +51,26 @@ public static class ThunderTielF1 {
     static IntPtr hook;
     static volatile bool armed, busy;
     static bool held;
+    static volatile uint holdVk, blenderPid;   // hold-to-control key (0 = none) and Blender's process id
+    static bool holding;
     static readonly AutoResetEvent go = new AutoResetEvent(false);
 
     static IntPtr Hook(int n, IntPtr w, IntPtr l) {
         if (n >= 0) {
             KB k = (KB)Marshal.PtrToStructure(l, typeof(KB));
+            if (holdVk != 0 && k.vk == holdVk && (k.flags & LLKHF_INJECTED) == 0) {
+                int msg = w.ToInt32();
+                bool down = msg == 0x100 || msg == 0x104;
+                if (holding) {                 // swallow repeats and the release, wherever the focus is now
+                    if (!down) { holding = false; Say("HOLD 0"); }
+                    return (IntPtr)1;
+                }
+                if (down && armed && BlenderInFront()) {
+                    holding = true;
+                    Say("HOLD 1");
+                    return (IntPtr)1;
+                }
+            }
             if (k.vk == VK_F1 && (k.flags & LLKHF_INJECTED) == 0) {
                 int msg = w.ToInt32();
                 bool down = msg == 0x100 || msg == 0x104;
@@ -65,10 +87,17 @@ public static class ThunderTielF1 {
         return CallNextHookEx(hook, n, w, l);
     }
 
+    static bool BlenderInFront() {
+        uint pid;
+        GetWindowThreadProcessId(GetForegroundWindow(), out pid);
+        return pid != 0 && pid == blenderPid;
+    }
+
+    static void Say(string s) { lock (go) { Console.Out.WriteLine(s); Console.Out.Flush(); } }
+
     static void Fire(object o) {
         go.Reset();
-        Console.Out.WriteLine("F1");
-        Console.Out.Flush();
+        Say("F1");
         go.WaitOne(700);                      // Blender shows itself, or give up and pass F1 on
         keybd_event((byte)VK_F1, 0, 0, UIntPtr.Zero);
         keybd_event((byte)VK_F1, 0, 2, UIntPtr.Zero);
@@ -86,6 +115,7 @@ public static class ThunderTielF1 {
     public static void Start() { Thread t = new Thread(Loop); t.IsBackground = true; t.Start(); }
     public static void Arm(bool on) { armed = on; }
     public static void Go() { go.Set(); }
+    public static void Hold(uint vk, uint pid) { holdVk = vk; blenderPid = pid; }
 }
 """
 
@@ -99,12 +129,15 @@ while ($null -ne ($l = [Console]::In.ReadLine())) {
     if ($l -eq 'GO') { [ThunderTielF1]::Go() }
     elseif ($l -eq 'ARM 1') { [ThunderTielF1]::Arm($true) }
     elseif ($l -eq 'ARM 0') { [ThunderTielF1]::Arm($false) }
+    elseif ($l.StartsWith('HOLD ')) { $a = $l.Split(' '); [ThunderTielF1]::Hold([uint32]$a[1], [uint32]$a[2]) }
 }
 """ % _CS
 
 _s = {"proc": None, "reader": None, "ready": False, "error": "", "pressed": False,
       "armed": None, "job": None, "state": None, "set_excluded": None,
-      "starts": 0, "next_start": 0.0, "lock": threading.Lock()}
+      "starts": 0, "next_start": 0.0, "lock": threading.Lock(),
+      "hold_vk": 0, "hold_sent": None, "on_hold": None, "holding": False,
+      "hold_events": collections.deque()}
 
 if sys.platform == "win32":
     import ctypes
@@ -158,6 +191,8 @@ def _read(proc):
         line = line.strip()
         if line == "F1":
             _s["pressed"] = True
+        elif line in ("HOLD 1", "HOLD 0"):
+            _s["hold_events"].append(line == "HOLD 1")
         elif line == "READY":
             _s["ready"], _s["error"] = True, ""
             print("ThunderTiel: F1 helper ready")
@@ -170,6 +205,7 @@ def _read(proc):
 def _start_helper():
     _s["starts"] += 1
     _s["armed"] = None   # resend
+    _s["hold_sent"] = None
     enc = base64.b64encode(_PS.encode("utf-16-le")).decode()
     try:
         p = subprocess.Popen(
@@ -200,6 +236,10 @@ def _poll():
     if armed != _s["armed"]:
         _s["armed"] = armed
         _send("ARM 1" if armed else "ARM 0")
+    if _s["hold_vk"] != _s["hold_sent"] and p is not None and p.poll() is None:
+        _s["hold_sent"] = _s["hold_vk"]
+        _send("HOLD %d %d" % (_s["hold_vk"], os.getpid()))
+    _hold_events(p)
 
     job = _s["job"]
     if job is None:
@@ -226,6 +266,31 @@ def _poll():
     return POLL
 
 
+def _hold_events(p):
+    """Pass hold key presses / releases on to hold.py, in order."""
+    ev = _s["hold_events"]
+    while ev:
+        _set_holding(ev.popleft())
+    if _s["holding"] and (p is None or p.poll() is not None):
+        _set_holding(False)                    # helper gone: never stay stuck in hold mode
+
+
+def _set_holding(on):
+    if on == _s["holding"]:
+        return
+    _s["holding"] = on
+    if _s["on_hold"] is not None:
+        try:
+            _s["on_hold"](on)
+        except Exception as e:
+            print("ThunderTiel: hold key:", e)
+
+
+def set_hold_key(vk):
+    """Virtual-key code of the hold-to-control key, 0 = none."""
+    _s["hold_vk"] = int(vk)
+
+
 def _finish():
     job, state = _s["job"], _s["state"]
     _s["job"] = None
@@ -237,9 +302,10 @@ def _finish():
         state["paused"] = False
 
 
-def register(state, set_excluded):
+def register(state, set_excluded, on_hold=None):
     _s.update(state=state, set_excluded=set_excluded, pressed=False, job=None,
-              starts=0, next_start=0.0, error="")
+              starts=0, next_start=0.0, error="", on_hold=on_hold, holding=False)
+    _s["hold_events"].clear()
     if not bpy.app.timers.is_registered(_poll):
         bpy.app.timers.register(_poll, first_interval=POLL, persistent=True)
 
@@ -248,6 +314,8 @@ def unregister():
     if bpy.app.timers.is_registered(_poll):
         bpy.app.timers.unregister(_poll)
     _finish()
+    _s["hold_events"].clear()
+    _set_holding(False)
     p = _s["proc"]
     if p is not None:
         try:

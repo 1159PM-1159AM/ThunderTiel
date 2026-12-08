@@ -9,7 +9,7 @@ bl_info = {
 }
 
 import bpy, sys, gpu
-from . import updater, preview, youtube, snip, pin
+from . import updater, preview, youtube, snip, pin, hold
 import numpy as np  # bundled with Blender
 from gpu_extras.batch import batch_for_shader
 
@@ -47,6 +47,7 @@ if SUPPORTED:
         (u32.GetWindowThreadProcessId, wt.DWORD, [P, ctypes.POINTER(wt.DWORD)]),
         (u32.GetClassNameW, ctypes.c_int, [P, wt.LPWSTR, ctypes.c_int]),
         (u32.IsWindowVisible, wt.BOOL, [P]),
+        (u32.GetCursorPos, wt.BOOL, [ctypes.POINTER(wt.POINT)]),
     ]:
         fn.restype, fn.argtypes = res, args
 
@@ -626,6 +627,31 @@ def refresh_windows(wm):
     _state["excluded"] = {h for h in _state["excluded"] if u32.IsWindow(h)}
 
 
+def pin_under_cursor():
+    """Window pinned in the 3D Viewport / Image Editor under the mouse, or 0."""
+    pt = wt.POINT()
+    if not u32.GetCursorPos(ctypes.byref(pt)):
+        return 0
+    for win in bpy.context.window_manager.windows:
+        whwnd = _state["win_hwnds"].get(win.as_pointer())
+        if not whwnd:
+            continue
+        cx, cy, ch = window_client_info(whwnd)
+        for a in win.screen.areas:
+            l, t = cx + a.x, cy + ch - (a.y + a.height)
+            if a.type in AREA_TYPES and l <= pt.x < l + a.width and t <= pt.y < t + a.height:
+                return pin.pinned(a.as_pointer())
+    return 0
+
+
+def _on_hold(on):
+    """Hold-to-control key pressed / released (see hold.py)."""
+    if not on:
+        hold.stop()
+    elif _state["excluded"]:
+        hold.start(list(_state["excluded"]), pin_under_cursor())
+
+
 def tag_redraw_all(wm):
     for w in wm.windows:
         for a in w.screen.areas:
@@ -659,6 +685,7 @@ def set_enabled(on):
         if _clear_depth_cache not in bpy.app.handlers.frame_change_post:
             bpy.app.handlers.frame_change_post.append(_clear_depth_cache)
     else:
+        hold.stop()
         for h in _state["excluded"]:
             set_capture_excluded(h, False)
             set_not_occluding(h, False)
@@ -835,6 +862,13 @@ class ThunderTielPreferences(bpy.types.AddonPreferences):
         name="Show Media Controls",
         description="Show the song bar and play buttons in the 3D Viewport header",
         default=True, update=lambda s, c: youtube.set_enabled(s.show_youtube))
+    hold_key: bpy.props.EnumProperty(
+        name="Hold to Control Window Behind",
+        description="While this key is held down (with ThunderTiel on and Blender in front), "
+                    "the mouse goes through Blender to the window behind it, or to the pinned "
+                    "window of the area under the mouse. Let go to return to Blender",
+        items=[(k, label, "") for k, label, _ in hold.KEYS],
+        default=hold.DEFAULT_KEY, update=lambda s, c: snip.set_hold_key(hold.vk_of(s.hold_key)))
 
     def draw(self, context):
         col = self.layout.column()
@@ -843,6 +877,7 @@ class ThunderTielPreferences(bpy.types.AddonPreferences):
         col.label(text="Blender is hidden from screenshots/screen sharing while ThunderTiel is on.", icon='INFO')
         col.prop(self, "show_youtube")
         col.label(text="F1 (Snipaste) shows Blender to the screenshot for a moment.", icon='RESTRICT_RENDER_OFF')
+        col.prop(self, "hold_key")
         err = snip.error() if SUPPORTED else ""
         if err:
             col.label(text="F1 helper: " + err, icon='ERROR')
@@ -912,7 +947,7 @@ HEADER_HOOKS = (
 def register():
     load_icons()
     if SUPPORTED:
-        snip.register(_state, set_capture_excluded)
+        snip.register(_state, set_capture_excluded, on_hold=_on_hold)
     _register_classes()
     updater.register()
     preview.register()
@@ -921,6 +956,9 @@ def register():
     addon = bpy.context.preferences.addons.get(__package__)
     if addon and addon.preferences:
         youtube.set_enabled(addon.preferences.show_youtube)
+        snip.set_hold_key(hold.vk_of(addon.preferences.hold_key))
+    else:
+        snip.set_hold_key(hold.vk_of(hold.DEFAULT_KEY))
     bpy.types.WindowManager.thundertiel_props = bpy.props.PointerProperty(type=ThunderTielProps)
     for header, fn in HEADER_HOOKS:
         header.append(fn)
