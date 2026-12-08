@@ -40,6 +40,8 @@ public static class TTWin {
   [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
   [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr h);
   [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
+  [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint f);
+  [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int i);
   [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int c);
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, IntPtr p);
   [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
@@ -117,7 +119,22 @@ public static class TTWin {
     keybd_event(vk, 0, f, UIntPtr.Zero); keybd_event(vk, 0, f | 2u, UIntPtr.Zero);
   }
   // Returns "" when done, "restart" for prev on a normal video, or a message to show.
+  // While the browser has to take the keyboard, Blender is kept "always on top" so the
+  // browser never shows over it; the focus comes back to Blender right after.
   public static string Skip(string title, bool forward) {
+    IntPtr top = GetForegroundWindow();
+    bool wasTop = top == IntPtr.Zero || (GetWindowLong(top, -20) & 0x8) != 0;   // WS_EX_TOPMOST
+    const uint NOMOVE = 0x2, NOSIZE = 0x1, NOACTIVATE = 0x10;
+    if (!wasTop) SetWindowPos(top, new IntPtr(-1), 0, 0, 0, 0, NOMOVE | NOSIZE | NOACTIVATE);   // HWND_TOPMOST
+    try { return SkipInner(title, forward); }
+    finally {
+      if (!wasTop) {
+        Thread.Sleep(50);
+        SetWindowPos(top, new IntPtr(-2), 0, 0, 0, 0, NOMOVE | NOSIZE | NOACTIVATE);   // HWND_NOTOPMOST
+      }
+    }
+  }
+  static string SkipInner(string title, bool forward) {
     IntPtr win = IntPtr.Zero;
     EnumWindows((h, l) => {
       if (!IsWindowVisible(h)) return true;
