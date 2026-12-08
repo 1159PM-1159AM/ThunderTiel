@@ -24,11 +24,13 @@ function Await($op, [Type]$resultType) {
 $MgrType = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager, Windows.Media.Control, ContentType=WindowsRuntime]
 $PropsType = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties, Windows.Media.Control, ContentType=WindowsRuntime]
 $mgr = Await ($MgrType::RequestAsync()) $MgrType
-# Fallback for "next" when the page offers none to Windows (a single YouTube video):
-# bring the browser window that shows the clip to the front, press YouTube's Shift+N
-# (next video = the top "Up next" one), then give the focus back to Blender.
-Add-Type -TypeDefinition @'
+# Fallback for next / prev when the page offers none to Windows (a single YouTube video
+# or Shorts): bring the browser window that shows the clip to the front, press YouTube's
+# own key (Shift+N = next video, the top "Up next" one; on Shorts Down / Up arrow), then
+# give the focus back to Blender. Shorts are told apart by the address bar (read only).
+Add-Type -ReferencedAssemblies UIAutomationClient, UIAutomationTypes -TypeDefinition @'
 using System; using System.Text; using System.Threading; using System.Runtime.InteropServices;
+using System.Windows.Automation;
 public static class TTWin {
   delegate bool EnumProc(IntPtr h, IntPtr l);
   [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc f, IntPtr l);
@@ -54,14 +56,31 @@ public static class TTWin {
     foreach (int k in new int[] {0x11, 0x12, 0x5B, 0x5C}) if ((GetAsyncKeyState(k) & 0x8000) != 0) return true;
     return false;
   }
-  public static string Next(string title) {
+  static bool IsShorts(IntPtr win) {
+    try {
+      var edit = AutomationElement.FromHandle(win).FindFirst(TreeScope.Descendants,
+        new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Edit));
+      object p;
+      if (edit != null && edit.TryGetCurrentPattern(ValuePattern.Pattern, out p))
+        return ((ValuePattern)p).Current.Value.Contains("/shorts/");
+    } catch {}
+    return false;
+  }
+  static void Key(byte vk, bool ext) {
+    uint f = ext ? 1u : 0u;
+    keybd_event(vk, 0, f, UIntPtr.Zero); keybd_event(vk, 0, f | 2u, UIntPtr.Zero);
+  }
+  // Returns "" when done, "restart" for prev on a normal video, or a message to show.
+  public static string Skip(string title, bool forward) {
     IntPtr win = IntPtr.Zero;
     EnumWindows((h, l) => {
       if (!IsWindowVisible(h)) return true;
       var sb = new StringBuilder(512); GetWindowText(h, sb, 512); string t = sb.ToString();
       if (t.Contains(title) && t.Contains("YouTube")) { win = h; return false; }
       return true; }, IntPtr.Zero);
-    if (win == IntPtr.Zero) return "Open the YouTube tab in the browser to skip";
+    if (win == IntPtr.Zero) return forward ? "Open the YouTube tab in the browser to skip" : "restart";
+    bool shorts = IsShorts(win);
+    if (!forward && !shorts) return "restart";
     for (int i = 0; i < 40 && Held(); i++) Thread.Sleep(25);
     if (Held()) return "";
     IntPtr back = GetForegroundWindow();
@@ -70,8 +89,8 @@ public static class TTWin {
     Focus(win);
     Thread.Sleep(150);
     if (GetForegroundWindow() == win) {
-      keybd_event(0x10, 0, 0, UIntPtr.Zero); keybd_event(0x4E, 0, 0, UIntPtr.Zero);   // Shift+N
-      keybd_event(0x4E, 0, 2, UIntPtr.Zero); keybd_event(0x10, 0, 2, UIntPtr.Zero);
+      if (shorts) Key(forward ? (byte)0x28 : (byte)0x26, true);   // Down / Up arrow
+      else { keybd_event(0x10, 0, 0, UIntPtr.Zero); Key(0x4E, false); keybd_event(0x10, 0, 2, UIntPtr.Zero); }  // Shift+N
       Thread.Sleep(150);
     }
     if (mini) ShowWindow(win, 6);   // SW_MINIMIZE
@@ -103,11 +122,13 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
                            for ($i = 0; $i -lt 8 -and -not $ok; $i++) {
                              Start-Sleep -Milliseconds 250
                              $ok = (Await ($s.TryGetMediaPropertiesAsync()) $PropsType).Title -ne $t } }
-                         if (-not $ok -and $t) { $skipErr = [TTWin]::Next($t) } }
+                         if (-not $ok -and $t) { $skipErr = [TTWin]::Skip($t, $true) } }
           'prev'       { if ($s.GetPlaybackInfo().Controls.IsPreviousEnabled) {
                            Await ($s.TrySkipPreviousAsync()) ([bool]) | Out-Null
-                         } else {  # single video, no previous: start it over
-                           Await ($s.TryChangePlaybackPositionAsync([long]0)) ([bool]) | Out-Null } }
+                         } else {  # Shorts: Up arrow; single video: start it over
+                           $t = (Await ($s.TryGetMediaPropertiesAsync()) $PropsType).Title
+                           $r = if ($t) { [TTWin]::Skip($t, $false) } else { 'restart' }
+                           if ($r -eq 'restart') { Await ($s.TryChangePlaybackPositionAsync([long]0)) ([bool]) | Out-Null } } }
         }
       }
       if ($line -ne 'poll') { Start-Sleep -Milliseconds 300 }
@@ -253,18 +274,11 @@ class _YTOp:
 
     def execute(self, context):
         global _loading
-        if self.action == "next" or (self.action == "prev" and _can("prev")):
+        if self.action in ("next", "prev"):
             with _lock:
                 _loading = (time.time(), _state.get("title") or "")
         _cmds.put(self.action)
         return {'FINISHED'}
-
-
-def _can(action):
-    """Whether the page itself offers next / previous (a playlist or an up-next video).
-    Without it, prev starts the video over and next presses Shift+N in the browser."""
-    with _lock:
-        return _state.get("can_" + action, True) is not False
 
 
 def _is_loading():
