@@ -67,6 +67,8 @@ _stop = threading.Event()
 _thread = None
 _enabled = True      # Preferences > Show Media Controls (set on the main thread)
 _drag = (0.0, -1.0)  # (time of the last drag, seconds) so the bar follows the mouse
+_loading = None      # (time of a next/prev press, title then) until the new song shows
+LOADING_TIMEOUT = 15.0
 
 
 def _next_cmd():
@@ -154,6 +156,8 @@ def _fmt(sec, hours=False):
 
 
 def _get_pct(self):
+    if _loading is not None:     # "Loading..." shows an empty bar
+        return 0.0
     pos, end = _position()
     return 100.0 * pos / end if end else 0.0
 
@@ -178,8 +182,30 @@ class _YTOp:
         return SUPPORTED
 
     def execute(self, context):
+        global _loading
+        if self.action in ("next", "prev"):
+            with _lock:
+                _loading = (time.time(), _state.get("title") or "")
         _cmds.put(self.action)
         return {'FINISHED'}
+
+
+def _is_loading():
+    """True from a next/prev press until the browser reports the new song: a different
+    title, or the same title starting over (prev restarts the song). Gives up after 15 s."""
+    global _loading
+    with _lock:
+        if _loading is None:
+            return False
+        pressed, old = _loading
+        s, got = dict(_state), _got
+        now = time.time()
+        done = now - pressed > LOADING_TIMEOUT
+        if not done and got > pressed + 0.5 and s.get("title"):
+            done = s["title"] != old or (now - pressed > 1.5 and float(s.get("pos") or 0) < 3)
+        if done:
+            _loading = None
+        return not done
 
 
 class WM_OT_thundertiel_yt_play_pause(_YTOp, bpy.types.Operator):
@@ -260,12 +286,15 @@ def draw_controls(layout):
     with _lock:
         s, err = dict(_state), _failed or _state.get("error", "")
     pos, end = _position()
+    loading = _is_loading()
+    if loading:
+        pos, end = 0.0, 0.0
 
     # timeline bar (drag to seek) with the scrolling clip name inside
     bar = layout.row(align=True)
     bar.ui_units_x = BAR_UNITS
     bar.enabled = SUPPORTED and end > 0
-    name = _marquee(_song_name() or "Nothing playing", _name_px())
+    name = "Loading..." if loading else _marquee(_song_name() or "Nothing playing", _name_px())
     bar.prop(bpy.context.window_manager, "thundertiel_yt_pos", slider=True, text=name)
 
     # the time sits right after the bar's %, in a box of fixed width so it never moves
@@ -367,7 +396,7 @@ def _tick():
     if not _enabled:
         return 0.5
     with _lock:
-        dirty = _changed or bool(_state.get("playing"))
+        dirty = _changed or bool(_state.get("playing")) or _loading is not None
         _changed = False
     scrolling = _too_long(_song_name())
     dirty = dirty or scrolling
