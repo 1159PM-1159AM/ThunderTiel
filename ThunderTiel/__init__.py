@@ -9,7 +9,7 @@ bl_info = {
 }
 
 import bpy, sys, gpu
-from . import updater, preview, youtube, snip, pin
+from . import updater, preview, youtube, snip, pin, hold
 import numpy as np  # bundled with Blender
 from gpu_extras.batch import batch_for_shader
 
@@ -47,6 +47,7 @@ if SUPPORTED:
         (u32.GetWindowThreadProcessId, wt.DWORD, [P, ctypes.POINTER(wt.DWORD)]),
         (u32.GetClassNameW, ctypes.c_int, [P, wt.LPWSTR, ctypes.c_int]),
         (u32.IsWindowVisible, wt.BOOL, [P]),
+        (u32.GetCursorPos, wt.BOOL, [ctypes.POINTER(wt.POINT)]),
     ]:
         fn.restype, fn.argtypes = res, args
 
@@ -626,6 +627,31 @@ def refresh_windows(wm):
     _state["excluded"] = {h for h in _state["excluded"] if u32.IsWindow(h)}
 
 
+def pin_under_cursor():
+    """Window pinned in the 3D Viewport / Image Editor under the mouse, or 0."""
+    pt = wt.POINT()
+    if not u32.GetCursorPos(ctypes.byref(pt)):
+        return 0
+    for win in bpy.context.window_manager.windows:
+        whwnd = _state["win_hwnds"].get(win.as_pointer())
+        if not whwnd:
+            continue
+        cx, cy, ch = window_client_info(whwnd)
+        for a in win.screen.areas:
+            l, t = cx + a.x, cy + ch - (a.y + a.height)
+            if a.type in AREA_TYPES and l <= pt.x < l + a.width and t <= pt.y < t + a.height:
+                return pin.pinned(a.as_pointer())
+    return 0
+
+
+def _on_hold(on):
+    """Hold-to-control key pressed / released (see hold.py)."""
+    if not on:
+        hold.stop()
+    elif _state["excluded"]:
+        hold.start(list(_state["excluded"]), pin_under_cursor())
+
+
 def tag_redraw_all(wm):
     for w in wm.windows:
         for a in w.screen.areas:
@@ -659,6 +685,7 @@ def set_enabled(on):
         if _clear_depth_cache not in bpy.app.handlers.frame_change_post:
             bpy.app.handlers.frame_change_post.append(_clear_depth_cache)
     else:
+        hold.stop()
         for h in _state["excluded"]:
             set_capture_excluded(h, False)
             set_not_occluding(h, False)
@@ -835,17 +862,33 @@ class ThunderTielPreferences(bpy.types.AddonPreferences):
         name="Show Media Controls",
         description="Show the song bar and play buttons in the 3D Viewport header",
         default=True, update=lambda s, c: youtube.set_enabled(s.show_youtube))
+    hold_vk: bpy.props.IntProperty(   # Windows virtual-key code, 0 = off; set with the Pick button
+        default=hold.DEFAULT_VK, min=0, max=254, update=lambda s, c: snip.set_hold_key(s.hold_vk))
 
     def draw(self, context):
-        col = self.layout.column()
+        layout = self.layout
         if not SUPPORTED:
-            col.label(text="ThunderTiel works on Windows only.", icon='ERROR')
-        col.label(text="Blender is hidden from screenshots/screen sharing while ThunderTiel is on.", icon='INFO')
-        col.prop(self, "show_youtube")
-        col.label(text="F1 (Snipaste) shows Blender to the screenshot for a moment.", icon='RESTRICT_RENDER_OFF')
+            layout.label(text="ThunderTiel works on Windows only.", icon='ERROR')
+
+        def line(label):
+            """Label on the left (right-aligned), control on the right, like Blender's own settings."""
+            split = layout.split(factor=0.4)
+            left = split.row()
+            left.alignment = 'RIGHT'
+            left.label(text=label)
+            return split.row(align=True)
+
+        line("Media Controls").prop(self, "show_youtube", text="Show in 3D Viewport Header")
+        row = line("Hold to Control Window Behind")
+        row.operator(hold.WM_OT_thundertiel_pick_hold_key.bl_idname,
+                     text="Press a key... (Esc cancels)" if hold.picking() else hold.key_name(self.hold_vk),
+                     icon='EVENT_ESC' if hold.picking() else 'KEYINGSET', depress=hold.picking())
+        if self.hold_vk:
+            op = row.operator("wm.context_set_int", text="", icon='X')
+            op.data_path, op.value = "preferences.addons[\"%s\"].preferences.hold_vk" % __package__, 0
         err = snip.error() if SUPPORTED else ""
         if err:
-            col.label(text="F1 helper: " + err, icon='ERROR')
+            line("").label(text="Key helper: " + err, icon='ERROR')
 
 def undo_old_magenta_theme():
     try:
@@ -883,7 +926,7 @@ _register_classes, _unregister_classes = bpy.utils.register_classes_factory((
     THUNDERTIEL_OT_toggle_keep_models,
     THUNDERTIEL_OT_toggle_area,
     ThunderTielPreferences,
-))
+) + hold.classes)
 _icons = None
 
 def load_icons():
@@ -912,7 +955,7 @@ HEADER_HOOKS = (
 def register():
     load_icons()
     if SUPPORTED:
-        snip.register(_state, set_capture_excluded)
+        snip.register(_state, set_capture_excluded, on_hold=_on_hold)
     _register_classes()
     updater.register()
     preview.register()
@@ -921,6 +964,9 @@ def register():
     addon = bpy.context.preferences.addons.get(__package__)
     if addon and addon.preferences:
         youtube.set_enabled(addon.preferences.show_youtube)
+        snip.set_hold_key(addon.preferences.hold_vk)
+    else:
+        snip.set_hold_key(hold.DEFAULT_VK)
     bpy.types.WindowManager.thundertiel_props = bpy.props.PointerProperty(type=ThunderTielProps)
     for header, fn in HEADER_HOOKS:
         header.append(fn)
