@@ -66,6 +66,23 @@ public static class TTWin {
     } catch {}
     return false;
   }
+  // Press the Shorts page's own up / down button (Down / Up arrow would go to whatever
+  // has the keyboard focus in the page, such as the left side bar).
+  static bool PressShortsButton(IntPtr win, bool forward) {
+    string[] names = forward ? new[] {"Next video", "\u0e27\u0e34\u0e14\u0e35\u0e42\u0e2d\u0e16\u0e31\u0e14\u0e44\u0e1b"}
+                             : new[] {"Previous video", "\u0e27\u0e34\u0e14\u0e35\u0e42\u0e2d\u0e01\u0e48\u0e2d\u0e19\u0e2b\u0e19\u0e49\u0e32"};
+    try {
+      var root = AutomationElement.FromHandle(win);
+      foreach (var n in names) {
+        var b = root.FindFirst(TreeScope.Descendants, new AndCondition(
+          new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button),
+          new PropertyCondition(AutomationElement.NameProperty, n)));
+        object p;
+        if (b != null && b.TryGetCurrentPattern(InvokePattern.Pattern, out p)) { ((InvokePattern)p).Invoke(); return true; }
+      }
+    } catch {}
+    return false;
+  }
   static void Key(byte vk, bool ext) {
     uint f = ext ? 1u : 0u;
     keybd_event(vk, 0, f, UIntPtr.Zero); keybd_event(vk, 0, f | 2u, UIntPtr.Zero);
@@ -89,7 +106,7 @@ public static class TTWin {
     Focus(win);
     Thread.Sleep(150);
     if (GetForegroundWindow() == win) {
-      if (shorts) Key(forward ? (byte)0x28 : (byte)0x26, true);   // Down / Up arrow
+      if (shorts) { if (!PressShortsButton(win, forward)) Key(forward ? (byte)0x28 : (byte)0x26, true); }  // else Down / Up arrow
       else { keybd_event(0x10, 0, 0, UIntPtr.Zero); Key(0x4E, false); keybd_event(0x10, 0, 2, UIntPtr.Zero); }  // Shift+N
       Thread.Sleep(150);
     }
