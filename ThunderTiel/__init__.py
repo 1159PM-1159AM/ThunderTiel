@@ -189,8 +189,9 @@ def capture_loop(stop):
 
     Uses DXGI Desktop Duplication (sees hardware-accelerated video such as
     YouTube); falls back to GDI BitBlt if that is not available."""
-    dup, use_gdi = None, False
+    dups, use_gdi = {}, False        # HMONITOR -> DesktopDuplicator (one per monitor in use)
     grabbers, bgra, serial, last_rects = {}, {}, 0, {}
+    rect_mons = {}                   # region ptr -> HMONITORs its rect overlaps
     try:
         while not stop.wait(1.0 / CAPTURE_FPS):
             if _state["paused"]:
@@ -203,23 +204,36 @@ def capture_loop(stop):
             last_rects = rects
 
             if not use_gdi:
-                hmon = dda.monitor_of_window(_state["hwnd"])
+                # Every viewport (main window or a floating window) may sit on
+                # any monitor, or across two: duplicate each monitor in use.
+                if changed or not rect_mons:
+                    rect_mons = {k: dda.monitors_of_rect(*r) for k, r in rects.items()}
+                needed = {m for ms in rect_mons.values() for m in ms}
+                for m in list(dups):
+                    if m not in needed:
+                        dups.pop(m).close()
                 try:
-                    if dup is None:
-                        dup = dda.DesktopDuplicator()
-                    if not dup.contains(hmon):
-                        dup.open(hmon)
-                        changed = True
-                    changed |= dup.update(0)
-                except ConnectionResetError:
-                    dup.close()          # reopened on the next pass
-                    dup = None
-                    continue
+                    for m in needed:
+                        if m not in dups:
+                            d = dda.DesktopDuplicator()
+                            try:
+                                d.open(m)
+                            except Exception:
+                                d.close()
+                                raise
+                            dups[m] = d
+                            changed = True
+                    for m, d in list(dups.items()):
+                        try:
+                            changed |= d.update(0)
+                        except ConnectionResetError:
+                            dups.pop(m).close()   # reopened on the next pass
+                            changed = True
                 except Exception as e:
                     print("ThunderTiel: desktop duplication unavailable, using GDI:", e)
-                    if dup is not None:
-                        dup.close()
-                    dup, use_gdi = None, True
+                    for d in dups.values():
+                        d.close()
+                    dups, use_gdi = {}, True
                     changed = True
                 if not use_gdi and not changed:
                     continue          # nothing new behind Blender: keep last frame
@@ -231,7 +245,11 @@ def capture_loop(stop):
                 if use_gdi:
                     grabbers.setdefault(key, Grabber()).grab(sx, sy, w, h, a)
                 else:
-                    dup.read(sx, sy, w, h, a)
+                    a[:] = 0
+                    for m in rect_mons.get(key, ()):
+                        d = dups.get(m)
+                        if d is not None:
+                            d.read(sx, sy, w, h, a, clear=False)
                 f = a.astype(np.float32)   # new array each frame: no tearing
                 serial += 1
                 with _state["lock"]:
@@ -244,8 +262,8 @@ def capture_loop(stop):
     finally:
         for g in grabbers.values():
             g.free()
-        if dup is not None:
-            dup.close()
+        for d in dups.values():
+            d.close()
 
 
 _shader = None
@@ -479,7 +497,7 @@ def refresh_windows(wm):
     _state["win_hwnds"] = match_hwnds(wm.windows, hwnds)
     main = _state["win_hwnds"].get(keys[0]) if keys else None
     if main:
-        _state["hwnd"] = main   # its monitor is the one captured
+        _state["hwnd"] = main
     for h in hwnds:
         if h not in _state["excluded"] and set_capture_excluded(h, True):
             _state["excluded"].add(h)

@@ -81,6 +81,23 @@ def monitor_of_window(hwnd):
     return _u32.MonitorFromWindow(hwnd, 2) or 0   # MONITOR_DEFAULTTONEAREST
 
 
+_MONITORENUMPROC = ctypes.WINFUNCTYPE(wt.BOOL, P, P, ctypes.POINTER(wt.RECT), wt.LPARAM)
+_u32.EnumDisplayMonitors.restype = wt.BOOL
+_u32.EnumDisplayMonitors.argtypes = [P, ctypes.POINTER(wt.RECT), _MONITORENUMPROC, wt.LPARAM]
+
+
+def monitors_of_rect(sx, sy, w, h):
+    """HMONITORs of every monitor that screen rect (sx, sy, w, h) overlaps."""
+    found = []
+
+    def cb(hmon, _hdc, _rc, _lp):
+        found.append(hmon or 0)
+        return True
+    clip = wt.RECT(sx, sy, sx + w, sy + h)
+    _u32.EnumDisplayMonitors(None, ctypes.byref(clip), _MONITORENUMPROC(cb), 0)
+    return [m for m in found if m]
+
+
 def monitor_rect(hmon):
     """Monitor rect in Blender's (window) coordinate space."""
     mi = MONITORINFO()
@@ -246,11 +263,13 @@ class DesktopDuplicator:
             _method(self.dup, DUPL_RELEASEFRAME)()
         return True
 
-    def read(self, sx, sy, w, h, out):
+    def read(self, sx, sy, w, h, out, clear=True):
         """Copy screen rect (sx, sy, w, h), in Blender's window coordinates, into
-        `out` (uint8 h x w x 4, BGRA, top-down)."""
+        `out` (uint8 h x w x 4, BGRA, top-down). With clear=False only the part
+        on this monitor is written, so several monitors can fill one rect."""
         if not self.has_frame:
-            out[:] = 0
+            if clear:
+                out[:] = 0
             return
         ml, mt, mr, mb = self.mrect
         l, t, r, b = self.rect
@@ -261,7 +280,8 @@ class DesktopDuplicator:
         px1, py1 = int(round(l + (sx + w - ml) * kx)), int(round(t + (sy + h - mt) * ky))
         x0, y0, x1, y1 = max(px0, l), max(py0, t), min(px1, r), min(py1, b)
         if x1 <= x0 or y1 <= y0:
-            out[:] = 0
+            if clear:
+                out[:] = 0
             return
         cw, ch = x1 - x0, y1 - y0
         if self.staging_size != (cw, ch):
@@ -286,7 +306,8 @@ class DesktopDuplicator:
             ys = np.floor(py0 + (np.arange(h) + 0.5) * (py1 - py0) / h).astype(np.int64) - y0
             xs = np.floor(px0 + (np.arange(w) + 0.5) * (px1 - px0) / w).astype(np.int64) - x0
             vy, vx = (ys >= 0) & (ys < ch), (xs >= 0) & (xs < cw)
-            out[:] = 0
+            if clear:
+                out[:] = 0
             out[np.ix_(vy, vx)] = src[np.ix_(ys[vy], xs[vx])]
         finally:
             _method(self.ctx, CTX_UNMAP, P, ctypes.c_uint)(self.staging, 0)
