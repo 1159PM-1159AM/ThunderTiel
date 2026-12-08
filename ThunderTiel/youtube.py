@@ -146,12 +146,17 @@ public static class TTWin {
     }
   }
   static string SkipInner(string title, bool forward) {
-    IntPtr win = IntPtr.Zero;
+    // The browser window whose title holds the clip name; if the tab title differs
+    // from the media name (Shorts, odd characters), any window showing YouTube.
+    IntPtr win = IntPtr.Zero, any = IntPtr.Zero;
     EnumWindows((h, l) => {
       if (!IsWindowVisible(h)) return true;
       var sb = new StringBuilder(512); GetWindowText(h, sb, 512); string t = sb.ToString();
-      if (t.Contains(title) && t.Contains("YouTube")) { win = h; return false; }
+      if (!t.Contains("YouTube")) return true;
+      if (t.Contains(title)) { win = h; return false; }
+      if (any == IntPtr.Zero) any = h;
       return true; }, IntPtr.Zero);
+    if (win == IntPtr.Zero) win = any;
     if (win == IntPtr.Zero) return forward ? "Open the YouTube tab in the browser to skip" : "restart";
     // First try without switching windows. If the browser takes the focus anyway,
     // hand it straight back to Blender.
