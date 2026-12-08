@@ -227,10 +227,9 @@ def capture_loop(stop):
                     win_cap = None
                     win_failed.add(ph)
                     continue
-                img = win_cap.image
-                if img is None:
-                    continue
-                wr = pin.capture_rect(ph, img.shape[1], img.shape[0])
+                if not win_cap.size[0]:
+                    continue      # no frame yet
+                wr = pin.capture_rect(ph, *win_cap.size)
                 changed |= wr != win_rect
                 win_rect = wr
                 if not changed:
@@ -239,7 +238,7 @@ def capture_loop(stop):
                     a = bgra.get(key)
                     if a is None or a.shape[:2] != (h, w):
                         a = bgra[key] = np.empty((h, w, 4), dtype=np.uint8)
-                    wgc.place(img, wr, sx, sy, w, h, a)
+                    win_cap.read(wr, sx, sy, w, h, a)
                     f = a.astype(np.float32)
                     serial += 1
                     with _state["lock"]:

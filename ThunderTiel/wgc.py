@@ -12,7 +12,7 @@ from ctypes import wintypes as wt
 import numpy as np
 from .dda import (GUID, P, HRESULT, _method, _release, _check, D3D11_TEXTURE2D_DESC, D3D11_BOX,
                   D3D11_MAPPED_SUBRESOURCE, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_SDK_VERSION,
-                  D3D11_USAGE_STAGING, D3D11_CPU_ACCESS_READ, D3D11_MAP_READ, QI,
+                  D3D11_USAGE_STAGING, D3D11_USAGE_DEFAULT, D3D11_CPU_ACCESS_READ, D3D11_MAP_READ, QI,
                   DEVICE_CREATETEXTURE2D, CTX_MAP, CTX_UNMAP, CTX_COPYSUBRESOURCEREGION)
 
 IID_IGraphicsCaptureItemInterop = GUID("3628e81b-3cac-4c60-b7f4-23ce0e0c3356")
@@ -86,13 +86,16 @@ def _close(obj):
 
 
 class WindowCapture:
-    """Latest image of one window: `image` (h x w x 4 uint8, BGRA, top-down) or None."""
+    """Latest image of one window, kept on the GPU (`cache`, `size` = its width,
+    height; (0, 0) until the first frame). read() copies out only the part
+    that is needed, like dda.DesktopDuplicator."""
 
     def __init__(self, hwnd):
         self.dev = self.ctx = self.wdev = self.item = self.pool = self.session = None
         self.staging, self.staging_size = None, (0, 0)
+        self.cache, self.cache_size = None, (0, 0)
         self.pool_size = (0, 0)
-        self.image = None
+        self.size = (0, 0)
         try:
             self._open(hwnd)
         except Exception:
@@ -162,7 +165,7 @@ class WindowCapture:
         _check(_method(session, SESSION_STARTCAPTURE)(), "StartCapture")
 
     def update(self):
-        """Take the newest frame, if any, into `image`. True if it changed."""
+        """Take the newest frame, if any, into the GPU cache. True if it changed."""
         got, frame = False, P()
         while True:   # drain the pool, keep only the newest
             f = P()
@@ -199,7 +202,14 @@ class WindowCapture:
                     cw, ch = min(cw, desc.Width), min(ch, desc.Height)
                     if cw <= 0 or ch <= 0:
                         return False
-                    self._read(tex, cw, ch)
+                    if self.cache_size != (desc.Width, desc.Height):
+                        _release(self.cache)
+                        self.cache = None
+                        self.cache = self._texture(desc.Width, desc.Height, D3D11_USAGE_DEFAULT, 0)
+                        self.cache_size = (desc.Width, desc.Height)
+                    box = D3D11_BOX(0, 0, 0, cw, ch, 1)
+                    self._copy(self.cache, tex, box)
+                    self.size = (cw, ch)
                     got = True
                 finally:
                     _release(tex)
@@ -209,26 +219,62 @@ class WindowCapture:
             _close(frame)
         return got
 
-    def _read(self, tex, cw, ch):
-        if self.staging_size != (cw, ch):
-            _release(self.staging)
-            desc = D3D11_TEXTURE2D_DESC(cw, ch, 1, 1, DXGI_FORMAT_B8G8R8A8_UNORM, 1, 0,
-                                        D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0)
-            st = P()
-            _check(_method(self.dev, DEVICE_CREATETEXTURE2D, ctypes.POINTER(D3D11_TEXTURE2D_DESC), P,
-                           ctypes.POINTER(P))(ctypes.byref(desc), None, ctypes.byref(st)), "CreateTexture2D")
-            self.staging, self.staging_size = st, (cw, ch)
-        box = D3D11_BOX(0, 0, 0, cw, ch, 1)
+    def _texture(self, w, h, usage, cpu):
+        desc = D3D11_TEXTURE2D_DESC(w, h, 1, 1, DXGI_FORMAT_B8G8R8A8_UNORM, 1, 0, usage, 0, cpu, 0)
+        tex = P()
+        _check(_method(self.dev, DEVICE_CREATETEXTURE2D, ctypes.POINTER(D3D11_TEXTURE2D_DESC), P,
+                       ctypes.POINTER(P))(ctypes.byref(desc), None, ctypes.byref(tex)), "CreateTexture2D")
+        return tex
+
+    def _copy(self, dst, src, box):
         _method(self.ctx, CTX_COPYSUBRESOURCEREGION, P, ctypes.c_uint, ctypes.c_uint, ctypes.c_uint,
                 ctypes.c_uint, P, ctypes.c_uint, ctypes.POINTER(D3D11_BOX))(
-            self.staging, 0, 0, 0, 0, tex, 0, ctypes.byref(box))
+            dst, 0, 0, 0, 0, src, 0, ctypes.byref(box))
+
+    def read(self, win_rect, sx, sy, w, h, out):
+        """Copy screen rect (sx, sy, w, h) of the window, whose screen rect is
+        win_rect (l, t, r, b), into `out` (uint8 h x w x 4, BGRA, top-down).
+        Only the part of the window under that rect leaves the GPU; the rest
+        of `out` is black (not drawn anyway: see the "show" rect)."""
+        iw, ih = self.size
+        if not iw or not ih:
+            out[:] = 0
+            return
+        l, t, r, b = win_rect
+        kx, ky = iw / max(1, r - l), ih / max(1, b - t)   # 1 unless DPI-scaled coordinates
+        # requested rect in image pixels, then clipped to the image
+        px0, py0 = int(round((sx - l) * kx)), int(round((sy - t) * ky))
+        px1, py1 = int(round((sx + w - l) * kx)), int(round((sy + h - t) * ky))
+        x0, y0, x1, y1 = max(px0, 0), max(py0, 0), min(px1, iw), min(py1, ih)
+        if x1 <= x0 or y1 <= y0:
+            out[:] = 0
+            return
+        cw, ch = x1 - x0, y1 - y0
+        if self.staging_size != (cw, ch):
+            _release(self.staging)
+            self.staging = None
+            self.staging = self._texture(cw, ch, D3D11_USAGE_STAGING, D3D11_CPU_ACCESS_READ)
+            self.staging_size = (cw, ch)
+        self._copy(self.staging, self.cache, D3D11_BOX(x0, y0, 0, x1, y1, 1))
         m = D3D11_MAPPED_SUBRESOURCE()
         _check(_method(self.ctx, CTX_MAP, P, ctypes.c_uint, ctypes.c_uint, ctypes.c_uint,
                        ctypes.POINTER(D3D11_MAPPED_SUBRESOURCE))(
             self.staging, 0, D3D11_MAP_READ, 0, ctypes.byref(m)), "Map")
         try:
             src = np.ctypeslib.as_array((ctypes.c_ubyte * (m.RowPitch * ch)).from_address(m.pData))
-            self.image = src.reshape(ch, m.RowPitch)[:, :cw * 4].reshape(ch, cw, 4).copy()
+            src = src.reshape(ch, m.RowPitch)[:, :cw * 4].reshape(ch, cw, 4)
+            if (px1 - px0, py1 - py0) == (w, h):
+                # 1:1 pixels (the usual case): plain slice copies, no per-pixel lookups
+                ox, oy = x0 - px0, y0 - py0
+                if (ox, oy, cw, ch) != (0, 0, w, h):
+                    out[:] = 0
+                out[oy:oy + ch, ox:ox + cw] = src
+                return
+            ys = np.floor(py0 + (np.arange(h) + 0.5) * (py1 - py0) / h).astype(np.int64) - y0
+            xs = np.floor(px0 + (np.arange(w) + 0.5) * (px1 - px0) / w).astype(np.int64) - x0
+            vy, vx = (ys >= 0) & (ys < ch), (xs >= 0) & (xs < cw)
+            out[:] = 0
+            out[np.ix_(vy, vx)] = src[np.ix_(ys[vy], xs[vx])]
         finally:
             _method(self.ctx, CTX_UNMAP, P, ctypes.c_uint)(self.staging, 0)
 
@@ -237,24 +283,10 @@ class WindowCapture:
         _close(self.pool)
         _release(self.item)
         _release(self.staging)
+        _release(self.cache)
         _close(self.wdev)
         for name in ("ctx", "dev"):
             _release(getattr(self, name))
-        self.session = self.pool = self.item = self.staging = self.wdev = self.ctx = self.dev = None
-        self.staging_size = (0, 0)
-        self.image = None
+        self.session = self.pool = self.item = self.staging = self.cache = self.wdev = self.ctx = self.dev = None
+        self.staging_size = self.cache_size = self.size = (0, 0)
 
-
-def place(image, win_rect, sx, sy, w, h, out):
-    """Draw the window image, whose screen rect is win_rect (l, t, r, b), into
-    `out` (h x w x 4), the screen rect (sx, sy, w, h). Pixels outside the window
-    are left black (they are not drawn anyway: see the "show" rect)."""
-    out[:] = 0
-    l, t, r, b = win_rect
-    ih, iw = image.shape[:2]
-    kx, ky = iw / max(1, r - l), ih / max(1, b - t)   # 1 unless DPI-scaled coordinates
-    xs = np.floor((sx + np.arange(w) + 0.5 - l) * kx).astype(np.int64)
-    ys = np.floor((sy + np.arange(h) + 0.5 - t) * ky).astype(np.int64)
-    vx, vy = (xs >= 0) & (xs < iw), (ys >= 0) & (ys < ih)
-    if vx.any() and vy.any():
-        out[np.ix_(vy, vx)] = image[np.ix_(ys[vy], xs[vx])]
