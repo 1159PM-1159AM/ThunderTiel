@@ -287,11 +287,16 @@ def draw_controls(layout):
         e.label(text=err)
 
 
-# The controls go in the middle of the 3D Viewport header, right after the transform
-# settings (orientation / pivot / snap / proportional), which Blender draws between
-# two spacers. Modes without those settings there (sculpt, paint) show no controls.
+# The controls sit at the right of the 3D Viewport header, right before the
+# right-side buttons (visibility / gizmos / overlays / shading). Blender's header
+# draw goes: ... transform settings, spacer, right-side buttons. Python can't hook
+# that spacer directly, so the header draw gets a stand-in layout that draws the
+# controls just after the first spacer that follows the transform settings.
+# Modes without those settings there (sculpt, paint) show no controls, as before.
 # If a Blender version has no draw_xform_template, they go at the right end instead.
 _orig_xform = None
+_orig_draw = None
+_draw_owner = None   # the list or class _orig_draw was taken from (see register)
 
 def set_enabled(on):
     global _enabled
@@ -302,11 +307,54 @@ def set_enabled(on):
             if a.type == 'VIEW_3D':
                 a.tag_redraw()
 
-def _xform_with_controls(layout, context):
-    _orig_xform(layout, context)
+
+class _LayoutProxy:
+    """The header's layout, but the next separator_spacer() after arm() draws the controls."""
+    __slots__ = ("_l", "_armed")
+
+    def __init__(self, layout):
+        object.__setattr__(self, "_l", layout)
+        object.__setattr__(self, "_armed", False)
+
+    def __getattr__(self, name):
+        return getattr(self._l, name)
+
+    def __setattr__(self, name, value):
+        setattr(self._l, name, value)
+
+    def arm(self):
+        object.__setattr__(self, "_armed", True)
+
+    def separator_spacer(self):
+        self._l.separator_spacer()
+        if self._armed:
+            object.__setattr__(self, "_armed", False)
+            draw_controls(self._l)
+            self._l.separator(factor=2)
+
+
+class _HeaderProxy:
+    """The header itself, handing out the stand-in layout."""
+    __slots__ = ("_h", "layout")
+
+    def __init__(self, header):
+        object.__setattr__(self, "_h", header)
+        object.__setattr__(self, "layout", _LayoutProxy(header.layout))
+
+    def __getattr__(self, name):
+        return getattr(self._h, name)
+
+
+def _draw_with_controls(self, context):
     if _enabled and context.region and context.region.type == 'HEADER':
-        layout.separator(factor=2)
-        draw_controls(layout)
+        _orig_draw(_HeaderProxy(self), context)
+    else:
+        _orig_draw(self, context)
+
+def _xform_with_controls(layout, context):
+    _orig_xform(layout._l if isinstance(layout, _LayoutProxy) else layout, context)
+    if isinstance(layout, _LayoutProxy):
+        layout.arm()
 
 def _header_fallback(self, context):
     if _orig_xform is None and _enabled:
@@ -337,7 +385,7 @@ classes = [WM_OT_thundertiel_yt_prev, WM_OT_thundertiel_yt_play_pause, WM_OT_thu
 
 
 def register():
-    global _thread, _orig_xform
+    global _thread, _orig_xform, _orig_draw, _draw_owner
     for c in classes:
         bpy.utils.register_class(c)
     bpy.types.WindowManager.thundertiel_yt_pos = bpy.props.FloatProperty(
@@ -347,6 +395,15 @@ def register():
     if callable(getattr(H, "draw_xform_template", None)):
         _orig_xform = H.draw_xform_template
         H.draw_xform_template = staticmethod(_xform_with_controls)
+        # If other add-ons already appended to the header, H.draw is Blender's
+        # wrapper and the real draw is the first entry of its _draw_funcs list.
+        funcs = getattr(H.draw, "_draw_funcs", None)
+        if funcs:
+            _draw_owner, _orig_draw = funcs, funcs[0]
+            funcs[0] = _draw_with_controls
+        else:
+            _draw_owner, _orig_draw = H, H.draw
+            H.draw = _draw_with_controls
     else:
         H.append(_header_fallback)
     if SUPPORTED:
@@ -357,11 +414,21 @@ def register():
 
 
 def unregister():
-    global _orig_xform
+    global _orig_xform, _orig_draw, _draw_owner
     H = bpy.types.VIEW3D_HT_header
     if _orig_xform is not None:
         H.draw_xform_template = staticmethod(_orig_xform)
         _orig_xform = None
+        if isinstance(_draw_owner, list):
+            if _draw_with_controls in _draw_owner:
+                _draw_owner[_draw_owner.index(_draw_with_controls)] = _orig_draw
+        elif getattr(H.draw, "_draw_funcs", None) and _draw_with_controls in H.draw._draw_funcs:
+            # another add-on appended after us: H.draw is now its wrapper around ours
+            f = H.draw._draw_funcs
+            f[f.index(_draw_with_controls)] = _orig_draw
+        elif H.draw is _draw_with_controls:
+            H.draw = _orig_draw
+        _orig_draw = _draw_owner = None
     else:
         H.remove(_header_fallback)
     if bpy.app.timers.is_registered(_tick):
