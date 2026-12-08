@@ -6,7 +6,7 @@
 # browser's session directly (Chrome, Edge, Firefox...). No keys are pressed, so
 # Blender and other apps never see the commands.
 
-import bpy, blf, sys, json, base64, threading, queue, subprocess, time, unicodedata
+import bpy, blf, os, sys, json, tempfile, threading, queue, subprocess, time, unicodedata
 
 SUPPORTED = sys.platform == "win32"
 ACTIONS = ("play_pause", "next", "prev")
@@ -40,6 +40,27 @@ public static class TTWin {
   [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
   [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr h);
   [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
+  [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint f);
+  [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int i);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+  // A full-screen browser that had the focus for a moment can leave the taskbar
+  // hidden behind it. Put every taskbar (main and other monitors) back on top.
+  static bool touched;   // the browser was pressed / focused during this skip
+  static IntPtr Tray() {
+    IntPtr t = IntPtr.Zero;
+    EnumWindows((h, l) => {
+      var sb = new StringBuilder(64); GetClassName(h, sb, 64);
+      if (sb.ToString() == "Shell_TrayWnd") { t = h; return false; }
+      return true; }, IntPtr.Zero);
+    return t;
+  }
+  static void RaiseTaskbars() {
+    EnumWindows((h, l) => {
+      var sb = new StringBuilder(64); GetClassName(h, sb, 64); string c = sb.ToString();
+      if (c == "Shell_TrayWnd" || c == "Shell_SecondaryTrayWnd")
+        SetWindowPos(h, new IntPtr(-1), 0, 0, 0, 0, 0x2 | 0x1 | 0x10);   // TOPMOST, no move/size/activate
+      return true; }, IntPtr.Zero);
+  }
   [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int c);
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, IntPtr p);
   [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
@@ -83,19 +104,94 @@ public static class TTWin {
     } catch {}
     return false;
   }
+  static bool Invoke(AutomationElement b) {
+    object p;
+    if (b == null || !b.TryGetCurrentPattern(InvokePattern.Pattern, out p)) return false;
+    ((InvokePattern)p).Invoke();
+    return true;
+  }
+  // Press the page's own button through accessibility, without bringing the browser
+  // to the front. Shorts: the up / down buttons, found by their page id
+  // (navigation-button-up / -down), so the YouTube language doesn't matter.
+  // Normal video: the player's Next button, whose name ends in "(SHIFT+n)" in every
+  // language. Returns false when there is no such button.
+  static bool InvokeQuiet(IntPtr win, bool forward) {
+    try {
+      var root = AutomationElement.FromHandle(win);
+      var nav = root.FindFirst(TreeScope.Descendants, new PropertyCondition(
+        AutomationElement.AutomationIdProperty, forward ? "navigation-button-down" : "navigation-button-up"));
+      if (nav != null) {
+        var btn = nav.FindFirst(TreeScope.Subtree, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button));
+        if (Invoke(btn)) return true;
+      }
+      if (!forward) return false;
+      var all = root.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button));
+      foreach (AutomationElement b in all) {
+        string n = b.Current.Name ?? "";
+        if (n.IndexOf("SHIFT+N", StringComparison.OrdinalIgnoreCase) >= 0) return Invoke(b);
+      }
+    } catch {}
+    return false;
+  }
   static void Key(byte vk, bool ext) {
     uint f = ext ? 1u : 0u;
     keybd_event(vk, 0, f, UIntPtr.Zero); keybd_event(vk, 0, f | 2u, UIntPtr.Zero);
   }
   // Returns "" when done, "restart" for prev on a normal video, or a message to show.
+  // While the browser has to take the keyboard, Blender is kept "always on top" so the
+  // browser never shows over it; the focus comes back to Blender right after.
   public static string Skip(string title, bool forward) {
-    IntPtr win = IntPtr.Zero;
+    IntPtr top = GetForegroundWindow();
+    bool wasTop = top == IntPtr.Zero || (GetWindowLong(top, -20) & 0x8) != 0;   // WS_EX_TOPMOST
+    const uint NOMOVE = 0x2, NOSIZE = 0x1, NOACTIVATE = 0x10;
+    if (!wasTop) SetWindowPos(top, new IntPtr(-1), 0, 0, 0, 0, NOMOVE | NOSIZE | NOACTIVATE);   // HWND_TOPMOST
+    touched = false;
+    try { return SkipInner(title, forward); }
+    finally {
+      if (!wasTop) {
+        Thread.Sleep(50);
+        SetWindowPos(top, new IntPtr(-2), 0, 0, 0, 0, NOMOVE | NOSIZE | NOACTIVATE);   // HWND_NOTOPMOST
+      }
+      // Windows hides the taskbar while a full-screen window has the focus, and decides
+      // that a moment later, so: make sure Blender really has the focus back, then put
+      // the taskbar on top a few times over the next second.
+      for (int i = 0; i < 6; i++) {
+        if (top != IntPtr.Zero && GetForegroundWindow() != top) Focus(top);
+        RaiseTaskbars();
+        Thread.Sleep(i < 3 ? 60 : 250);
+      }
+      // If the taskbar still thinks a full-screen window is in front, giving it the
+      // focus for a moment (like clicking it) makes it show itself again.
+      if (touched && top != IntPtr.Zero && GetForegroundWindow() == top) {
+        IntPtr tray = Tray();
+        if (tray != IntPtr.Zero) { Focus(tray); Thread.Sleep(30); Focus(top); RaiseTaskbars(); }
+      }
+    }
+  }
+  static string SkipInner(string title, bool forward) {
+    // The browser window whose title holds the clip name; if the tab title differs
+    // from the media name (Shorts, odd characters), any window showing YouTube.
+    IntPtr win = IntPtr.Zero, any = IntPtr.Zero;
     EnumWindows((h, l) => {
       if (!IsWindowVisible(h)) return true;
       var sb = new StringBuilder(512); GetWindowText(h, sb, 512); string t = sb.ToString();
-      if (t.Contains(title) && t.Contains("YouTube")) { win = h; return false; }
+      if (!t.Contains("YouTube")) return true;
+      if (t.Contains(title)) { win = h; return false; }
+      if (any == IntPtr.Zero) any = h;
       return true; }, IntPtr.Zero);
+    if (win == IntPtr.Zero) win = any;
     if (win == IntPtr.Zero) return forward ? "Open the YouTube tab in the browser to skip" : "restart";
+    // First try without switching windows. If the browser takes the focus anyway,
+    // hand it straight back to Blender.
+    IntPtr fg = GetForegroundWindow();
+    touched = true;
+    if (InvokeQuiet(win, forward)) {
+      for (int i = 0; i < 6; i++) {
+        Thread.Sleep(25);
+        if (GetForegroundWindow() != fg && fg != IntPtr.Zero) { Focus(fg); break; }
+      }
+      return "";
+    }
     bool shorts = IsShorts(win);
     if (!forward && !shorts) return "restart";
     for (int i = 0; i < 40 && Held(); i++) Thread.Sleep(25);
@@ -200,7 +296,9 @@ def _next_cmd():
 def _worker():
     global _failed, _changed, _got
     proc, fails = None, 0
-    enc = base64.b64encode(_PS.encode("utf-16-le")).decode()
+    # The script is too long for -EncodedCommand (Windows' 32,767-character command
+    # line limit), so it runs from a file in the temp folder.
+    script = os.path.join(tempfile.gettempdir(), "thundertiel_media.ps1")
     while not _stop.is_set():
         if not _enabled:                 # controls hidden: no helper, no polling
             if proc:
@@ -211,8 +309,11 @@ def _worker():
             continue
         try:
             if proc is None or proc.poll() is not None:
+                with open(script, "w", encoding="utf-8-sig") as f:
+                    f.write(_PS)
                 proc = subprocess.Popen(
-                    ["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", enc],
+                    ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                     "-File", script],
                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                     creationflags=0x08000000,  # CREATE_NO_WINDOW
                     encoding="utf-8", errors="replace", bufsize=1)
@@ -291,6 +392,11 @@ class _YTOp:
 
     def execute(self, context):
         global _loading
+        with _lock:
+            # all buttons (and their shortcuts) do nothing while "Loading..." shows, so
+            # quick repeated clicks don't flip the browser's focus over and over
+            if _loading is not None and time.time() - _loading[0] < LOADING_TIMEOUT:
+                return {'CANCELLED'}
         if self.action in ("next", "prev"):
             with _lock:
                 _loading = (time.time(), _state.get("title") or "")
@@ -412,6 +518,7 @@ def draw_controls(layout):
     tm.label(text="%s/%s" % (_fmt(pos, long_clip), _fmt(end, long_clip)) if end else "")
 
     r = layout.row(align=True)
+    r.enabled = not loading     # greyed out until the new song shows
     r.operator(WM_OT_thundertiel_yt_prev.bl_idname, text="", icon='REW')
     r.operator(WM_OT_thundertiel_yt_play_pause.bl_idname, text="", icon='PAUSE' if s.get("playing") else 'PLAY')
     r.operator(WM_OT_thundertiel_yt_next.bl_idname, text="", icon='FF')
