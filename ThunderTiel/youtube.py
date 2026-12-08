@@ -434,6 +434,16 @@ def draw_controls(layout):
 _orig_xform = None
 _orig_draw = None
 _draw_owner = None   # the list or class _orig_draw was taken from (see register)
+_pin_button = None   # draws ThunderTiel's Pin button right before the controls (set by register)
+
+
+def _draw_spot(layout, context):
+    """Everything ThunderTiel puts at this spot: Pin button, then the media controls."""
+    drew = bool(_pin_button is not None and _pin_button(layout, context))
+    if _enabled:
+        draw_controls(layout)
+        drew = True
+    return drew
 
 def set_enabled(on):
     global _enabled
@@ -466,8 +476,8 @@ class _LayoutProxy:
         self._l.separator_spacer()
         if self._armed:
             object.__setattr__(self, "_armed", False)
-            draw_controls(self._l)
-            self._l.separator(factor=2)
+            if _draw_spot(self._l, bpy.context):
+                self._l.separator(factor=2)
 
 
 class _HeaderProxy:
@@ -483,7 +493,7 @@ class _HeaderProxy:
 
 
 def _draw_with_controls(self, context):
-    if _enabled and context.region and context.region.type == 'HEADER':
+    if context.region and context.region.type == 'HEADER':
         _orig_draw(_HeaderProxy(self), context)
     else:
         _orig_draw(self, context)
@@ -494,8 +504,8 @@ def _xform_with_controls(layout, context):
         layout.arm()
 
 def _header_fallback(self, context):
-    if _orig_xform is None and _enabled:
-        draw_controls(self.layout)
+    if _orig_xform is None:
+        _draw_spot(self.layout, context)
 
 
 def _tick():
@@ -521,8 +531,9 @@ def _tick():
 classes = [WM_OT_thundertiel_yt_prev, WM_OT_thundertiel_yt_play_pause, WM_OT_thundertiel_yt_next]
 
 
-def register():
-    global _thread, _orig_xform, _orig_draw, _draw_owner
+def register(pin_button=None):
+    global _thread, _orig_xform, _orig_draw, _draw_owner, _pin_button
+    _pin_button = pin_button
     for c in classes:
         bpy.utils.register_class(c)
     bpy.types.WindowManager.thundertiel_yt_pos = bpy.props.FloatProperty(
@@ -551,7 +562,8 @@ def register():
 
 
 def unregister():
-    global _orig_xform, _orig_draw, _draw_owner
+    global _orig_xform, _orig_draw, _draw_owner, _pin_button
+    _pin_button = None
     H = bpy.types.VIEW3D_HT_header
     if _orig_xform is not None:
         H.draw_xform_template = staticmethod(_orig_xform)
