@@ -6,7 +6,7 @@
 # browser's session directly (Chrome, Edge, Firefox...). No keys are pressed, so
 # Blender and other apps never see the commands.
 
-import bpy, blf, sys, json, base64, threading, queue, subprocess, time, unicodedata
+import bpy, blf, os, sys, json, tempfile, threading, queue, subprocess, time, unicodedata
 
 SUPPORTED = sys.platform == "win32"
 ACTIONS = ("play_pause", "next", "prev")
@@ -267,7 +267,9 @@ def _next_cmd():
 def _worker():
     global _failed, _changed, _got
     proc, fails = None, 0
-    enc = base64.b64encode(_PS.encode("utf-16-le")).decode()
+    # The script is too long for -EncodedCommand (Windows' 32,767-character command
+    # line limit), so it runs from a file in the temp folder.
+    script = os.path.join(tempfile.gettempdir(), "thundertiel_media.ps1")
     while not _stop.is_set():
         if not _enabled:                 # controls hidden: no helper, no polling
             if proc:
@@ -278,8 +280,11 @@ def _worker():
             continue
         try:
             if proc is None or proc.poll() is not None:
+                with open(script, "w", encoding="utf-8-sig") as f:
+                    f.write(_PS)
                 proc = subprocess.Popen(
-                    ["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", enc],
+                    ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                     "-File", script],
                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                     creationflags=0x08000000,  # CREATE_NO_WINDOW
                     encoding="utf-8", errors="replace", bufsize=1)
