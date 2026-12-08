@@ -40,17 +40,22 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
         switch ($line) {
           'play_pause' { Await ($s.TryTogglePlayPauseAsync()) ([bool]) | Out-Null }
           'next'       { Await ($s.TrySkipNextAsync()) ([bool]) | Out-Null }
-          'prev'       { Await ($s.TrySkipPreviousAsync()) ([bool]) | Out-Null }
+          'prev'       { if ($s.GetPlaybackInfo().Controls.IsPreviousEnabled) {
+                           Await ($s.TrySkipPreviousAsync()) ([bool]) | Out-Null
+                         } else {  # single video, no previous: start it over
+                           Await ($s.TryChangePlaybackPositionAsync([long]0)) ([bool]) | Out-Null } }
         }
       }
       if ($line -ne 'poll') { Start-Sleep -Milliseconds 300 }
       $props = Await ($s.TryGetMediaPropertiesAsync()) $PropsType
-      $playing = $s.GetPlaybackInfo().PlaybackStatus -eq 'Playing'
+      $info = $s.GetPlaybackInfo()
+      $playing = $info.PlaybackStatus -eq 'Playing'
       $tl = $s.GetTimelineProperties()
       $pos = $tl.Position.TotalSeconds
       if ($playing -and $tl.LastUpdatedTime.Year -gt 2000) { $pos += ([DateTimeOffset]::Now - $tl.LastUpdatedTime).TotalSeconds }
       $out = @{ title = $props.Title; artist = $props.Artist; playing = $playing;
-                pos = [Math]::Round($pos, 2); end = [Math]::Round($tl.EndTime.TotalSeconds, 2) }
+                pos = [Math]::Round($pos, 2); end = [Math]::Round($tl.EndTime.TotalSeconds, 2);
+                can_next = [bool]$info.Controls.IsNextEnabled; can_prev = [bool]$info.Controls.IsPreviousEnabled }
     }
   } catch { $out = @{ error = $_.Exception.Message } }
   [Console]::Out.WriteLine(($out | ConvertTo-Json -Compress)); [Console]::Out.Flush()
@@ -67,6 +72,8 @@ _stop = threading.Event()
 _thread = None
 _enabled = True      # Preferences > Show Media Controls (set on the main thread)
 _drag = (0.0, -1.0)  # (time of the last drag, seconds) so the bar follows the mouse
+_loading = None      # (time of a next/prev press, title then) until the new song shows
+LOADING_TIMEOUT = 15.0
 
 
 def _next_cmd():
@@ -154,6 +161,8 @@ def _fmt(sec, hours=False):
 
 
 def _get_pct(self):
+    if _loading is not None:     # "Loading..." shows an empty bar
+        return 0.0
     pos, end = _position()
     return 100.0 * pos / end if end else 0.0
 
@@ -178,8 +187,39 @@ class _YTOp:
         return SUPPORTED
 
     def execute(self, context):
+        global _loading
+        if self.action == "next" and not _can("next"):
+            return {'CANCELLED'}     # the page offers no next video (see draw_controls)
+        if self.action == "next" or (self.action == "prev" and _can("prev")):
+            with _lock:
+                _loading = (time.time(), _state.get("title") or "")
         _cmds.put(self.action)
         return {'FINISHED'}
+
+
+def _can(action):
+    """Whether the page itself offers next / previous (a playlist or an up-next video).
+    Without it, prev starts the video over and next is greyed out."""
+    with _lock:
+        return _state.get("can_" + action, True) is not False
+
+
+def _is_loading():
+    """True from a next/prev press until the browser reports the new song: a different
+    title, or the same title starting over (prev restarts the song). Gives up after 15 s."""
+    global _loading
+    with _lock:
+        if _loading is None:
+            return False
+        pressed, old = _loading
+        s, got = dict(_state), _got
+        now = time.time()
+        done = now - pressed > LOADING_TIMEOUT
+        if not done and got > pressed + 0.5 and s.get("title"):
+            done = s["title"] != old or (now - pressed > 1.5 and float(s.get("pos") or 0) < 3)
+        if done:
+            _loading = None
+        return not done
 
 
 class WM_OT_thundertiel_yt_play_pause(_YTOp, bpy.types.Operator):
@@ -260,12 +300,15 @@ def draw_controls(layout):
     with _lock:
         s, err = dict(_state), _failed or _state.get("error", "")
     pos, end = _position()
+    loading = _is_loading()
+    if loading:
+        pos, end = 0.0, 0.0
 
     # timeline bar (drag to seek) with the scrolling clip name inside
     bar = layout.row(align=True)
     bar.ui_units_x = BAR_UNITS
     bar.enabled = SUPPORTED and end > 0
-    name = _marquee(_song_name() or "Nothing playing", _name_px())
+    name = "Loading..." if loading else _marquee(_song_name() or "Nothing playing", _name_px())
     bar.prop(bpy.context.window_manager, "thundertiel_yt_pos", slider=True, text=name)
 
     # the time sits right after the bar's %, in a box of fixed width so it never moves
@@ -277,7 +320,9 @@ def draw_controls(layout):
     r = layout.row(align=True)
     r.operator(WM_OT_thundertiel_yt_prev.bl_idname, text="", icon='REW')
     r.operator(WM_OT_thundertiel_yt_play_pause.bl_idname, text="", icon='PAUSE' if s.get("playing") else 'PLAY')
-    r.operator(WM_OT_thundertiel_yt_next.bl_idname, text="", icon='FF')
+    nx = r.row(align=True)
+    nx.enabled = _can("next")
+    nx.operator(WM_OT_thundertiel_yt_next.bl_idname, text="", icon='FF')
 
     if err:
         layout.separator(factor=1.5)
@@ -287,11 +332,16 @@ def draw_controls(layout):
         e.label(text=err)
 
 
-# The controls go in the middle of the 3D Viewport header, right after the transform
-# settings (orientation / pivot / snap / proportional), which Blender draws between
-# two spacers. Modes without those settings there (sculpt, paint) show no controls.
+# The controls sit at the right of the 3D Viewport header, right before the
+# right-side buttons (visibility / gizmos / overlays / shading). Blender's header
+# draw goes: ... transform settings, spacer, right-side buttons. Python can't hook
+# that spacer directly, so the header draw gets a stand-in layout that draws the
+# controls just after the first spacer that follows the transform settings.
+# Modes without those settings there (sculpt, paint) show no controls, as before.
 # If a Blender version has no draw_xform_template, they go at the right end instead.
 _orig_xform = None
+_orig_draw = None
+_draw_owner = None   # the list or class _orig_draw was taken from (see register)
 
 def set_enabled(on):
     global _enabled
@@ -302,11 +352,54 @@ def set_enabled(on):
             if a.type == 'VIEW_3D':
                 a.tag_redraw()
 
-def _xform_with_controls(layout, context):
-    _orig_xform(layout, context)
+
+class _LayoutProxy:
+    """The header's layout, but the next separator_spacer() after arm() draws the controls."""
+    __slots__ = ("_l", "_armed")
+
+    def __init__(self, layout):
+        object.__setattr__(self, "_l", layout)
+        object.__setattr__(self, "_armed", False)
+
+    def __getattr__(self, name):
+        return getattr(self._l, name)
+
+    def __setattr__(self, name, value):
+        setattr(self._l, name, value)
+
+    def arm(self):
+        object.__setattr__(self, "_armed", True)
+
+    def separator_spacer(self):
+        self._l.separator_spacer()
+        if self._armed:
+            object.__setattr__(self, "_armed", False)
+            draw_controls(self._l)
+            self._l.separator(factor=2)
+
+
+class _HeaderProxy:
+    """The header itself, handing out the stand-in layout."""
+    __slots__ = ("_h", "layout")
+
+    def __init__(self, header):
+        object.__setattr__(self, "_h", header)
+        object.__setattr__(self, "layout", _LayoutProxy(header.layout))
+
+    def __getattr__(self, name):
+        return getattr(self._h, name)
+
+
+def _draw_with_controls(self, context):
     if _enabled and context.region and context.region.type == 'HEADER':
-        layout.separator(factor=2)
-        draw_controls(layout)
+        _orig_draw(_HeaderProxy(self), context)
+    else:
+        _orig_draw(self, context)
+
+def _xform_with_controls(layout, context):
+    _orig_xform(layout._l if isinstance(layout, _LayoutProxy) else layout, context)
+    if isinstance(layout, _LayoutProxy):
+        layout.arm()
 
 def _header_fallback(self, context):
     if _orig_xform is None and _enabled:
@@ -319,7 +412,7 @@ def _tick():
     if not _enabled:
         return 0.5
     with _lock:
-        dirty = _changed or bool(_state.get("playing"))
+        dirty = _changed or bool(_state.get("playing")) or _loading is not None
         _changed = False
     scrolling = _too_long(_song_name())
     dirty = dirty or scrolling
@@ -337,7 +430,7 @@ classes = [WM_OT_thundertiel_yt_prev, WM_OT_thundertiel_yt_play_pause, WM_OT_thu
 
 
 def register():
-    global _thread, _orig_xform
+    global _thread, _orig_xform, _orig_draw, _draw_owner
     for c in classes:
         bpy.utils.register_class(c)
     bpy.types.WindowManager.thundertiel_yt_pos = bpy.props.FloatProperty(
@@ -347,6 +440,15 @@ def register():
     if callable(getattr(H, "draw_xform_template", None)):
         _orig_xform = H.draw_xform_template
         H.draw_xform_template = staticmethod(_xform_with_controls)
+        # If other add-ons already appended to the header, H.draw is Blender's
+        # wrapper and the real draw is the first entry of its _draw_funcs list.
+        funcs = getattr(H.draw, "_draw_funcs", None)
+        if funcs:
+            _draw_owner, _orig_draw = funcs, funcs[0]
+            funcs[0] = _draw_with_controls
+        else:
+            _draw_owner, _orig_draw = H, H.draw
+            H.draw = _draw_with_controls
     else:
         H.append(_header_fallback)
     if SUPPORTED:
@@ -357,11 +459,21 @@ def register():
 
 
 def unregister():
-    global _orig_xform
+    global _orig_xform, _orig_draw, _draw_owner
     H = bpy.types.VIEW3D_HT_header
     if _orig_xform is not None:
         H.draw_xform_template = staticmethod(_orig_xform)
         _orig_xform = None
+        if isinstance(_draw_owner, list):
+            if _draw_with_controls in _draw_owner:
+                _draw_owner[_draw_owner.index(_draw_with_controls)] = _orig_draw
+        elif getattr(H.draw, "_draw_funcs", None) and _draw_with_controls in H.draw._draw_funcs:
+            # another add-on appended after us: H.draw is now its wrapper around ours
+            f = H.draw._draw_funcs
+            f[f.index(_draw_with_controls)] = _orig_draw
+        elif H.draw is _draw_with_controls:
+            H.draw = _orig_draw
+        _orig_draw = _draw_owner = None
     else:
         H.remove(_header_fallback)
     if bpy.app.timers.is_registered(_tick):
