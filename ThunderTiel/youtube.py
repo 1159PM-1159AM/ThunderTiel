@@ -392,12 +392,13 @@ class _YTOp:
 
     def execute(self, context):
         global _loading
+        with _lock:
+            # all buttons (and their shortcuts) do nothing while "Loading..." shows, so
+            # quick repeated clicks don't flip the browser's focus over and over
+            if _loading is not None and time.time() - _loading[0] < LOADING_TIMEOUT:
+                return {'CANCELLED'}
         if self.action in ("next", "prev"):
             with _lock:
-                # one skip at a time: presses while "Loading..." shows are ignored, so
-                # quick repeated clicks don't flip the browser's focus over and over
-                if _loading is not None and time.time() - _loading[0] < LOADING_TIMEOUT:
-                    return {'CANCELLED'}
                 _loading = (time.time(), _state.get("title") or "")
         _cmds.put(self.action)
         return {'FINISHED'}
@@ -517,6 +518,7 @@ def draw_controls(layout):
     tm.label(text="%s/%s" % (_fmt(pos, long_clip), _fmt(end, long_clip)) if end else "")
 
     r = layout.row(align=True)
+    r.enabled = not loading     # greyed out until the new song shows
     r.operator(WM_OT_thundertiel_yt_prev.bl_idname, text="", icon='REW')
     r.operator(WM_OT_thundertiel_yt_play_pause.bl_idname, text="", icon='PAUSE' if s.get("playing") else 'PLAY')
     r.operator(WM_OT_thundertiel_yt_next.bl_idname, text="", icon='FF')
