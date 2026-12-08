@@ -9,7 +9,7 @@ bl_info = {
 }
 
 import bpy, sys, gpu
-from . import updater, preview, youtube, snip
+from . import updater, preview, youtube, snip, pin
 import numpy as np  # bundled with Blender
 from gpu_extras.batch import batch_for_shader
 
@@ -179,6 +179,7 @@ _state = {"hwnd": None, "handler": None, "timer_on": False,
           "rects": {},      # region ptr -> (sx, sy, w, h) screen rect, written by main thread
           "frames": {},     # region ptr -> [float32 array, serial], written by capture thread
           "uploaded": {},   # region ptr -> (serial, GPUTexture), main thread only
+          "show": {},       # region ptr -> region 0..1 rect to draw in (pinned window), None = nothing
           "paused": False,  # True while Blender is shown to a Snipaste screenshot: keep the last frame
           "thread": None, "stop": None, "lock": threading.Lock()}
 
@@ -280,6 +281,7 @@ def get_shader():
         info.push_constant('FLOAT', "depth")
         info.push_constant('FLOAT', "alpha")
         info.push_constant('VEC4', "hole")   # region 0..1 rect left opaque (the image in the Image Editor)
+        info.push_constant('VEC4', "show")   # region 0..1 rect the backdrop is limited to (pinned window)
         info.sampler(0, 'FLOAT_2D', "image")
         info.vertex_in(0, 'VEC2', "pos")
         info.vertex_in(1, 'VEC2', "texCoord")
@@ -296,6 +298,7 @@ def get_shader():
             " return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c)); }"
             "void main() {"
             " if (all(greaterThan(rp, hole.xy)) && all(lessThan(rp, hole.zw))) discard;"
+            " if (any(lessThan(rp, show.xy)) || any(greaterThan(rp, show.zw))) discard;"
             " vec4 c = texture(image, uv) * (1.0 / 255.0);"
             " FragColor = vec4(srgb_to_linear(c.bgr), alpha); }")
         _shader = gpu.shader.create_from_info(info)
@@ -393,6 +396,9 @@ def draw_backdrop():
     if f is None:
         return
     arr, serial = f
+    show = _state["show"].get(key, (0.0, 0.0, 1.0, 1.0))
+    if show is None:
+        return   # the pinned window is minimised, or not over this area
     up = _state["uploaded"].get(key)
     if up is None or up[0] != serial:
         h, w = arr.shape[:2]
@@ -430,6 +436,7 @@ def draw_backdrop():
     sh.bind()
     sh.uniform_float("depth", 0.999999)   # just in front of the cleared far plane
     sh.uniform_float("hole", hole)
+    sh.uniform_float("show", show)
     sh.uniform_float("alpha", 1.0 - p.opacity / 100)
     sh.uniform_sampler("image", tex)
     batch.draw(sh)
@@ -470,6 +477,7 @@ def redraw_tick():
         for k in list(_state["uploaded"]):
             if k not in rects:
                 del _state["uploaded"][k]
+        update_show_rects(rects, areas)
         for k, area in areas.items():
             up = _state["uploaded"].get(k)
             if k in fresh and (up is None or up[0] != fresh[k]):
@@ -479,6 +487,27 @@ def redraw_tick():
         _state["timer_on"] = False
         return None
     return 1.0 / REDRAW_FPS
+
+
+def update_show_rects(rects, areas):
+    """Pinned window: limit each area's backdrop to the window's rectangle, and
+    keep the window right behind Blender (see pin.py)."""
+    pin.tick(_state["excluded"])
+    pr = pin.show_rect()
+    show = {}
+    if pr is not None:
+        for k, (sx, sy, w, h) in rects.items():
+            if not pr:
+                show[k] = None
+                continue
+            l, t, r, b = pr
+            # screen rect (top-down) -> region 0..1, bottom-up
+            s = ((l - sx) / w, (sy + h - b) / h, (r - sx) / w, (sy + h - t) / h)
+            show[k] = s if s[0] < 1 and s[1] < 1 and s[2] > 0 and s[3] > 0 else None
+    if show != _state["show"]:
+        _state["show"] = show
+        for k, area in areas.items():
+            area.tag_redraw()
 
 
 # ================================================================ on / off
@@ -559,6 +588,7 @@ def set_enabled(on):
             _state["frames"].clear()
             _state["rects"] = {}
         _state["uploaded"].clear()
+        _state["show"] = {}
         if _on_depsgraph_update in bpy.app.handlers.depsgraph_update_post:
             bpy.app.handlers.depsgraph_update_post.remove(_on_depsgraph_update)
         if _clear_depth_cache in bpy.app.handlers.frame_change_post:
@@ -649,6 +679,15 @@ def draw_area_button(s, c):
     ic = _icons.get("bird_on" if on else "bird_off") if _icons else None
     kw = {"icon_value": ic.icon_id} if ic else {"icon": 'HIDE_OFF' if on else 'HIDE_ON'}
     s.layout.operator(THUNDERTIEL_OT_toggle_area.bl_idname, text="", emboss=False, depress=on, **kw)
+
+def _draw_pin_button(layout, context):
+    """Pin button in the 3D Viewport header, left of the media controls, while ThunderTiel is on."""
+    p = getattr(context.window_manager, "thundertiel_props", None)
+    if SUPPORTED and p is not None and p.see_through:
+        pin.draw_button(layout)
+        layout.separator(factor=1)
+        return True
+    return False
 
 ICON_SCALE_X = 1.0   # icon button width (1 = Blender default)
 GAP = 0.25           # space between controls
@@ -782,7 +821,8 @@ def register():
     _register_classes()
     updater.register()
     preview.register()
-    youtube.register()
+    pin.register()
+    youtube.register(pin_button=_draw_pin_button)
     addon = bpy.context.preferences.addons.get(__package__)
     if addon and addon.preferences:
         youtube.set_enabled(addon.preferences.show_youtube)
@@ -802,6 +842,7 @@ def unregister():
     updater.unregister()
     preview.unregister()
     youtube.unregister()
+    pin.unregister()
     del bpy.types.WindowManager.thundertiel_props
     _unregister_classes()
     remove_shortcuts()

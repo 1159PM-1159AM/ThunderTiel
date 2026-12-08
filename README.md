@@ -27,6 +27,7 @@ The controls sit in a frame at the right end of the Top Bar.
 | Update icon | Checks for and installs a new version from GitHub (turns red when one is available) |
 
 - **Bird icon:** when on, it shows a light bird with its eye open; when off, a grey bird with its eye closed. Each time you toggle, the logo and "ThunderTiel : On/Off" appear briefly in the bottom-right corner of the viewport, then fade out.
+- **Pin a window:** while see-through mode is on, the 3D Viewport header has a pin button (left of the media controls). Pick any open window from its list, such as a YouTube tab's browser window or PureRef, and the see-through view shows only that window: while Blender is active, the pinned window is kept right behind Blender so no other window covers it, and the rest of the viewport keeps Blender's own background. Pick **Unpin** to see everything again. The pinned window must stay open and not minimised (it shows where it really is on screen, so move or resize it to place it). The pin lasts until you unpin, close that window, or restart Blender.
 - **Per-area toggle:** while see-through mode is on, each 3D Viewport and Image Editor header gets a small bird button that turns see-through on or off for that area only.
 - **Shortcuts and Quick Favorites:** right-click the bird button, the cube button, or a media button and choose **Assign Shortcut** to set your own key, or **Add to Quick Favorites** to reach it from the Q menu.
 
