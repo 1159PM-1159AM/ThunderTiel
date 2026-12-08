@@ -24,12 +24,104 @@ function Await($op, [Type]$resultType) {
 $MgrType = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager, Windows.Media.Control, ContentType=WindowsRuntime]
 $PropsType = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties, Windows.Media.Control, ContentType=WindowsRuntime]
 $mgr = Await ($MgrType::RequestAsync()) $MgrType
+# Fallback for next / prev when the page offers none to Windows (a single YouTube video
+# or Shorts): bring the browser window that shows the clip to the front, press YouTube's
+# own key (Shift+N = next video, the top "Up next" one; on Shorts Down / Up arrow), then
+# give the focus back to Blender. Shorts are told apart by the address bar (read only).
+Add-Type -ReferencedAssemblies UIAutomationClient, UIAutomationTypes -TypeDefinition @'
+using System; using System.Text; using System.Threading; using System.Runtime.InteropServices;
+using System.Windows.Automation;
+public static class TTWin {
+  delegate bool EnumProc(IntPtr h, IntPtr l);
+  [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc f, IntPtr l);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr h);
+  [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
+  [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int c);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, IntPtr p);
+  [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+  [DllImport("user32.dll")] static extern bool AttachThreadInput(uint a, uint b, bool on);
+  [DllImport("user32.dll")] static extern short GetAsyncKeyState(int k);
+  [DllImport("user32.dll")] static extern void keybd_event(byte k, byte s, uint f, UIntPtr e);
+  static void Focus(IntPtr h) {
+    uint me = GetCurrentThreadId(), fg = GetWindowThreadProcessId(GetForegroundWindow(), IntPtr.Zero);
+    bool att = fg != me && AttachThreadInput(me, fg, true);
+    BringWindowToTop(h); SetForegroundWindow(h);
+    if (att) AttachThreadInput(me, fg, false);
+  }
+  static bool Held() {  // Ctrl, Alt, Win: Ctrl+Shift+N would open an incognito window
+    foreach (int k in new int[] {0x11, 0x12, 0x5B, 0x5C}) if ((GetAsyncKeyState(k) & 0x8000) != 0) return true;
+    return false;
+  }
+  static bool IsShorts(IntPtr win) {
+    try {
+      var edit = AutomationElement.FromHandle(win).FindFirst(TreeScope.Descendants,
+        new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Edit));
+      object p;
+      if (edit != null && edit.TryGetCurrentPattern(ValuePattern.Pattern, out p))
+        return ((ValuePattern)p).Current.Value.Contains("/shorts/");
+    } catch {}
+    return false;
+  }
+  // Press the Shorts page's own up / down button (Down / Up arrow would go to whatever
+  // has the keyboard focus in the page, such as the left side bar).
+  static bool PressShortsButton(IntPtr win, bool forward) {
+    string[] names = forward ? new[] {"Next video", "\u0e27\u0e34\u0e14\u0e35\u0e42\u0e2d\u0e16\u0e31\u0e14\u0e44\u0e1b"}
+                             : new[] {"Previous video", "\u0e27\u0e34\u0e14\u0e35\u0e42\u0e2d\u0e01\u0e48\u0e2d\u0e19\u0e2b\u0e19\u0e49\u0e32"};
+    try {
+      var root = AutomationElement.FromHandle(win);
+      foreach (var n in names) {
+        var b = root.FindFirst(TreeScope.Descendants, new AndCondition(
+          new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button),
+          new PropertyCondition(AutomationElement.NameProperty, n)));
+        object p;
+        if (b != null && b.TryGetCurrentPattern(InvokePattern.Pattern, out p)) { ((InvokePattern)p).Invoke(); return true; }
+      }
+    } catch {}
+    return false;
+  }
+  static void Key(byte vk, bool ext) {
+    uint f = ext ? 1u : 0u;
+    keybd_event(vk, 0, f, UIntPtr.Zero); keybd_event(vk, 0, f | 2u, UIntPtr.Zero);
+  }
+  // Returns "" when done, "restart" for prev on a normal video, or a message to show.
+  public static string Skip(string title, bool forward) {
+    IntPtr win = IntPtr.Zero;
+    EnumWindows((h, l) => {
+      if (!IsWindowVisible(h)) return true;
+      var sb = new StringBuilder(512); GetWindowText(h, sb, 512); string t = sb.ToString();
+      if (t.Contains(title) && t.Contains("YouTube")) { win = h; return false; }
+      return true; }, IntPtr.Zero);
+    if (win == IntPtr.Zero) return forward ? "Open the YouTube tab in the browser to skip" : "restart";
+    bool shorts = IsShorts(win);
+    if (!forward && !shorts) return "restart";
+    for (int i = 0; i < 40 && Held(); i++) Thread.Sleep(25);
+    if (Held()) return "";
+    IntPtr back = GetForegroundWindow();
+    bool mini = IsIconic(win);
+    if (mini) ShowWindow(win, 9);   // SW_RESTORE
+    Focus(win);
+    Thread.Sleep(150);
+    if (GetForegroundWindow() == win) {
+      if (shorts) { if (!PressShortsButton(win, forward)) Key(forward ? (byte)0x28 : (byte)0x26, true); }  // else Down / Up arrow
+      else { keybd_event(0x10, 0, 0, UIntPtr.Zero); Key(0x4E, false); keybd_event(0x10, 0, 2, UIntPtr.Zero); }  // Shift+N
+      Thread.Sleep(150);
+    }
+    if (mini) ShowWindow(win, 6);   // SW_MINIMIZE
+    if (back != IntPtr.Zero) Focus(back);
+    return "";
+  }
+}
+'@
 function Pick {
   $all = @($mgr.GetSessions() | Where-Object { $_.SourceAppUserModelId -match 'chrome|msedge|firefox|brave|opera|vivaldi' })
   $on = @($all | Where-Object { $_.GetPlaybackInfo().PlaybackStatus -eq 'Playing' })
   if ($on.Count) { $on[0] } elseif ($all.Count) { $all[0] } else { $null } }
 while ($null -ne ($line = [Console]::In.ReadLine())) {
-  $out = @{}
+  $out = @{}; $skipErr = ''
   try {
     $s = Pick
     if ($s) {
@@ -39,11 +131,21 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
       } else {
         switch ($line) {
           'play_pause' { Await ($s.TryTogglePlayPauseAsync()) ([bool]) | Out-Null }
-          'next'       { Await ($s.TrySkipNextAsync()) ([bool]) | Out-Null }
+          'next'       { # Chrome may say "done" yet do nothing (single video), so check the
+                         # title really changed before giving up on Windows' own skip.
+                         $t = (Await ($s.TryGetMediaPropertiesAsync()) $PropsType).Title
+                         $ok = $false
+                         if ($s.GetPlaybackInfo().Controls.IsNextEnabled -and (Await ($s.TrySkipNextAsync()) ([bool]))) {
+                           for ($i = 0; $i -lt 8 -and -not $ok; $i++) {
+                             Start-Sleep -Milliseconds 250
+                             $ok = (Await ($s.TryGetMediaPropertiesAsync()) $PropsType).Title -ne $t } }
+                         if (-not $ok -and $t) { $skipErr = [TTWin]::Skip($t, $true) } }
           'prev'       { if ($s.GetPlaybackInfo().Controls.IsPreviousEnabled) {
                            Await ($s.TrySkipPreviousAsync()) ([bool]) | Out-Null
-                         } else {  # single video, no previous: start it over
-                           Await ($s.TryChangePlaybackPositionAsync([long]0)) ([bool]) | Out-Null } }
+                         } else {  # Shorts: Up arrow; single video: start it over
+                           $t = (Await ($s.TryGetMediaPropertiesAsync()) $PropsType).Title
+                           $r = if ($t) { [TTWin]::Skip($t, $false) } else { 'restart' }
+                           if ($r -eq 'restart') { Await ($s.TryChangePlaybackPositionAsync([long]0)) ([bool]) | Out-Null } } }
         }
       }
       if ($line -ne 'poll') { Start-Sleep -Milliseconds 300 }
@@ -56,6 +158,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
       $out = @{ title = $props.Title; artist = $props.Artist; playing = $playing;
                 pos = [Math]::Round($pos, 2); end = [Math]::Round($tl.EndTime.TotalSeconds, 2);
                 can_next = [bool]$info.Controls.IsNextEnabled; can_prev = [bool]$info.Controls.IsPreviousEnabled }
+      if ($skipErr) { $out.error = $skipErr }
     }
   } catch { $out = @{ error = $_.Exception.Message } }
   [Console]::Out.WriteLine(($out | ConvertTo-Json -Compress)); [Console]::Out.Flush()
@@ -188,20 +291,11 @@ class _YTOp:
 
     def execute(self, context):
         global _loading
-        if self.action == "next" and not _can("next"):
-            return {'CANCELLED'}     # the page offers no next video (see draw_controls)
-        if self.action == "next" or (self.action == "prev" and _can("prev")):
+        if self.action in ("next", "prev"):
             with _lock:
                 _loading = (time.time(), _state.get("title") or "")
         _cmds.put(self.action)
         return {'FINISHED'}
-
-
-def _can(action):
-    """Whether the page itself offers next / previous (a playlist or an up-next video).
-    Without it, prev starts the video over and next is greyed out."""
-    with _lock:
-        return _state.get("can_" + action, True) is not False
 
 
 def _is_loading():
@@ -320,9 +414,7 @@ def draw_controls(layout):
     r = layout.row(align=True)
     r.operator(WM_OT_thundertiel_yt_prev.bl_idname, text="", icon='REW')
     r.operator(WM_OT_thundertiel_yt_play_pause.bl_idname, text="", icon='PAUSE' if s.get("playing") else 'PLAY')
-    nx = r.row(align=True)
-    nx.enabled = _can("next")
-    nx.operator(WM_OT_thundertiel_yt_next.bl_idname, text="", icon='FF')
+    r.operator(WM_OT_thundertiel_yt_next.bl_idname, text="", icon='FF')
 
     if err:
         layout.separator(factor=1.5)
