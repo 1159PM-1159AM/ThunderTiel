@@ -199,8 +199,9 @@ def picking():
 class WM_OT_thundertiel_pick_hold_key(bpy.types.Operator):
     bl_idname = "wm.thundertiel_pick_hold_key"
     bl_label = "Pick Hold Key"
-    bl_description = ("Press the key to hold for controlling the window behind Blender. "
-                      "Esc or right-click cancels")
+    bl_description = ("Click, then press the key to hold for controlling the window behind Blender "
+                      "(Esc cancels). While ThunderTiel is on and Blender is in front, this key "
+                      "no longer reaches Blender")
 
     def _redraw(self, context):
         for w in context.window_manager.windows:

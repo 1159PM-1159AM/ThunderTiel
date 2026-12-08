@@ -866,25 +866,29 @@ class ThunderTielPreferences(bpy.types.AddonPreferences):
         default=hold.DEFAULT_VK, min=0, max=254, update=lambda s, c: snip.set_hold_key(s.hold_vk))
 
     def draw(self, context):
-        col = self.layout.column()
+        layout = self.layout
         if not SUPPORTED:
-            col.label(text="ThunderTiel works on Windows only.", icon='ERROR')
-        col.label(text="Blender is hidden from screenshots/screen sharing while ThunderTiel is on.", icon='INFO')
-        col.prop(self, "show_youtube")
-        col.label(text="F1 (Snipaste) shows Blender to the screenshot for a moment.", icon='RESTRICT_RENDER_OFF')
-        row = col.row(align=True)
-        row.label(text="Hold to Control Window Behind:")
-        sub = row.row(align=True)
-        sub.operator(hold.WM_OT_thundertiel_pick_hold_key.bl_idname,
+            layout.label(text="ThunderTiel works on Windows only.", icon='ERROR')
+
+        def line(label):
+            """Label on the left (right-aligned), control on the right, like Blender's own settings."""
+            split = layout.split(factor=0.4)
+            left = split.row()
+            left.alignment = 'RIGHT'
+            left.label(text=label)
+            return split.row(align=True)
+
+        line("Media Controls").prop(self, "show_youtube", text="Show in 3D Viewport Header")
+        row = line("Hold to Control Window Behind")
+        row.operator(hold.WM_OT_thundertiel_pick_hold_key.bl_idname,
                      text="Press a key... (Esc cancels)" if hold.picking() else hold.key_name(self.hold_vk),
                      icon='EVENT_ESC' if hold.picking() else 'KEYINGSET', depress=hold.picking())
         if self.hold_vk:
-            op = sub.operator("wm.context_set_int", text="", icon='X')
+            op = row.operator("wm.context_set_int", text="", icon='X')
             op.data_path, op.value = "preferences.addons[\"%s\"].preferences.hold_vk" % __package__, 0
-        col.label(text="While ThunderTiel is on and Blender is in front, this key no longer reaches Blender.", icon='INFO')
         err = snip.error() if SUPPORTED else ""
         if err:
-            col.label(text="F1 helper: " + err, icon='ERROR')
+            line("").label(text="Key helper: " + err, icon='ERROR')
 
 def undo_old_magenta_theme():
     try:
