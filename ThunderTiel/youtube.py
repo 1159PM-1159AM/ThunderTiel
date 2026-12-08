@@ -24,12 +24,68 @@ function Await($op, [Type]$resultType) {
 $MgrType = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager, Windows.Media.Control, ContentType=WindowsRuntime]
 $PropsType = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties, Windows.Media.Control, ContentType=WindowsRuntime]
 $mgr = Await ($MgrType::RequestAsync()) $MgrType
+# Fallback for "next" when the page offers none to Windows (a single YouTube video):
+# bring the browser window that shows the clip to the front, press YouTube's Shift+N
+# (next video = the top "Up next" one), then give the focus back to Blender.
+Add-Type -TypeDefinition @'
+using System; using System.Text; using System.Threading; using System.Runtime.InteropServices;
+public static class TTWin {
+  delegate bool EnumProc(IntPtr h, IntPtr l);
+  [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc f, IntPtr l);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr h);
+  [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
+  [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int c);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, IntPtr p);
+  [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+  [DllImport("user32.dll")] static extern bool AttachThreadInput(uint a, uint b, bool on);
+  [DllImport("user32.dll")] static extern short GetAsyncKeyState(int k);
+  [DllImport("user32.dll")] static extern void keybd_event(byte k, byte s, uint f, UIntPtr e);
+  static void Focus(IntPtr h) {
+    uint me = GetCurrentThreadId(), fg = GetWindowThreadProcessId(GetForegroundWindow(), IntPtr.Zero);
+    bool att = fg != me && AttachThreadInput(me, fg, true);
+    BringWindowToTop(h); SetForegroundWindow(h);
+    if (att) AttachThreadInput(me, fg, false);
+  }
+  static bool Held() {  // Ctrl, Alt, Win: Ctrl+Shift+N would open an incognito window
+    foreach (int k in new int[] {0x11, 0x12, 0x5B, 0x5C}) if ((GetAsyncKeyState(k) & 0x8000) != 0) return true;
+    return false;
+  }
+  public static string Next(string title) {
+    IntPtr win = IntPtr.Zero;
+    EnumWindows((h, l) => {
+      if (!IsWindowVisible(h)) return true;
+      var sb = new StringBuilder(512); GetWindowText(h, sb, 512); string t = sb.ToString();
+      if (t.Contains(title) && t.Contains("YouTube")) { win = h; return false; }
+      return true; }, IntPtr.Zero);
+    if (win == IntPtr.Zero) return "Open the YouTube tab in the browser to skip";
+    for (int i = 0; i < 40 && Held(); i++) Thread.Sleep(25);
+    if (Held()) return "";
+    IntPtr back = GetForegroundWindow();
+    bool mini = IsIconic(win);
+    if (mini) ShowWindow(win, 9);   // SW_RESTORE
+    Focus(win);
+    Thread.Sleep(150);
+    if (GetForegroundWindow() == win) {
+      keybd_event(0x10, 0, 0, UIntPtr.Zero); keybd_event(0x4E, 0, 0, UIntPtr.Zero);   // Shift+N
+      keybd_event(0x4E, 0, 2, UIntPtr.Zero); keybd_event(0x10, 0, 2, UIntPtr.Zero);
+      Thread.Sleep(150);
+    }
+    if (mini) ShowWindow(win, 6);   // SW_MINIMIZE
+    if (back != IntPtr.Zero) Focus(back);
+    return "";
+  }
+}
+'@
 function Pick {
   $all = @($mgr.GetSessions() | Where-Object { $_.SourceAppUserModelId -match 'chrome|msedge|firefox|brave|opera|vivaldi' })
   $on = @($all | Where-Object { $_.GetPlaybackInfo().PlaybackStatus -eq 'Playing' })
   if ($on.Count) { $on[0] } elseif ($all.Count) { $all[0] } else { $null } }
 while ($null -ne ($line = [Console]::In.ReadLine())) {
-  $out = @{}
+  $out = @{}; $skipErr = ''
   try {
     $s = Pick
     if ($s) {
@@ -39,7 +95,10 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
       } else {
         switch ($line) {
           'play_pause' { Await ($s.TryTogglePlayPauseAsync()) ([bool]) | Out-Null }
-          'next'       { Await ($s.TrySkipNextAsync()) ([bool]) | Out-Null }
+          'next'       { $ok = $s.GetPlaybackInfo().Controls.IsNextEnabled -and (Await ($s.TrySkipNextAsync()) ([bool]))
+                         if (-not $ok) {
+                           $t = (Await ($s.TryGetMediaPropertiesAsync()) $PropsType).Title
+                           if ($t) { $skipErr = [TTWin]::Next($t) } } }
           'prev'       { if ($s.GetPlaybackInfo().Controls.IsPreviousEnabled) {
                            Await ($s.TrySkipPreviousAsync()) ([bool]) | Out-Null
                          } else {  # single video, no previous: start it over
@@ -56,6 +115,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
       $out = @{ title = $props.Title; artist = $props.Artist; playing = $playing;
                 pos = [Math]::Round($pos, 2); end = [Math]::Round($tl.EndTime.TotalSeconds, 2);
                 can_next = [bool]$info.Controls.IsNextEnabled; can_prev = [bool]$info.Controls.IsPreviousEnabled }
+      if ($skipErr) { $out.error = $skipErr }
     }
   } catch { $out = @{ error = $_.Exception.Message } }
   [Console]::Out.WriteLine(($out | ConvertTo-Json -Compress)); [Console]::Out.Flush()
@@ -188,8 +248,6 @@ class _YTOp:
 
     def execute(self, context):
         global _loading
-        if self.action == "next" and not _can("next"):
-            return {'CANCELLED'}     # the page offers no next video (see draw_controls)
         if self.action == "next" or (self.action == "prev" and _can("prev")):
             with _lock:
                 _loading = (time.time(), _state.get("title") or "")
@@ -199,7 +257,7 @@ class _YTOp:
 
 def _can(action):
     """Whether the page itself offers next / previous (a playlist or an up-next video).
-    Without it, prev starts the video over and next is greyed out."""
+    Without it, prev starts the video over and next presses Shift+N in the browser."""
     with _lock:
         return _state.get("can_" + action, True) is not False
 
@@ -320,9 +378,7 @@ def draw_controls(layout):
     r = layout.row(align=True)
     r.operator(WM_OT_thundertiel_yt_prev.bl_idname, text="", icon='REW')
     r.operator(WM_OT_thundertiel_yt_play_pause.bl_idname, text="", icon='PAUSE' if s.get("playing") else 'PLAY')
-    nx = r.row(align=True)
-    nx.enabled = _can("next")
-    nx.operator(WM_OT_thundertiel_yt_next.bl_idname, text="", icon='FF')
+    r.operator(WM_OT_thundertiel_yt_next.bl_idname, text="", icon='FF')
 
     if err:
         layout.separator(factor=1.5)
