@@ -284,12 +284,13 @@ def get_shader():
     return _shader
 
 
-# ---- Depth for "Keep Models" when Blender writes none.
-# EEVEE (Material Preview / Rendered) only stores scene depth when overlays are
-# on, and external engines such as Cycles rely on the overlay depth pass. With
-# Show Overlays off the depth buffer stays cleared, the LESS test passes
-# everywhere and the screen image covers the models. In that case draw the
-# visible objects' depth ourselves (colour writes off) before the backdrop.
+# ---- Depth for "Keep Models" when Blender's depth can't be trusted.
+# EEVEE (Material Preview / Rendered) only stores a proper scene depth when
+# overlays are on; with Show Overlays off the depth it leaves behind is stale or
+# jittered (it changes every sample while the view moves), so the see-through
+# image flickers or vanishes when orbiting. External engines such as Cycles
+# write no depth at all. In that case clear the depth and draw the visible
+# objects' depth ourselves (colour writes off) before the backdrop.
 DEPTH_TYPES = {'MESH', 'CURVE', 'SURFACE', 'FONT', 'META', 'CURVES', 'POINTCLOUD'}
 _depth_cache = {}   # evaluated data ptr -> GPUBatch (or None: nothing to draw)
 
@@ -335,6 +336,7 @@ def draw_model_depth(context):
     sh = gpu.shader.from_builtin('UNIFORM_COLOR')
     gpu.state.color_mask_set(False, False, False, False)
     gpu.state.depth_mask_set(True)
+    gpu.state.active_framebuffer_get().clear(depth=1.0)
     gpu.state.depth_test_set('LESS_EQUAL')
     sh.bind()
     sh.uniform_float("color", (0.0, 0.0, 0.0, 1.0))
