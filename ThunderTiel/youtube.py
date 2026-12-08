@@ -40,17 +40,22 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
         switch ($line) {
           'play_pause' { Await ($s.TryTogglePlayPauseAsync()) ([bool]) | Out-Null }
           'next'       { Await ($s.TrySkipNextAsync()) ([bool]) | Out-Null }
-          'prev'       { Await ($s.TrySkipPreviousAsync()) ([bool]) | Out-Null }
+          'prev'       { if ($s.GetPlaybackInfo().Controls.IsPreviousEnabled) {
+                           Await ($s.TrySkipPreviousAsync()) ([bool]) | Out-Null
+                         } else {  # single video, no previous: start it over
+                           Await ($s.TryChangePlaybackPositionAsync([long]0)) ([bool]) | Out-Null } }
         }
       }
       if ($line -ne 'poll') { Start-Sleep -Milliseconds 300 }
       $props = Await ($s.TryGetMediaPropertiesAsync()) $PropsType
-      $playing = $s.GetPlaybackInfo().PlaybackStatus -eq 'Playing'
+      $info = $s.GetPlaybackInfo()
+      $playing = $info.PlaybackStatus -eq 'Playing'
       $tl = $s.GetTimelineProperties()
       $pos = $tl.Position.TotalSeconds
       if ($playing -and $tl.LastUpdatedTime.Year -gt 2000) { $pos += ([DateTimeOffset]::Now - $tl.LastUpdatedTime).TotalSeconds }
       $out = @{ title = $props.Title; artist = $props.Artist; playing = $playing;
-                pos = [Math]::Round($pos, 2); end = [Math]::Round($tl.EndTime.TotalSeconds, 2) }
+                pos = [Math]::Round($pos, 2); end = [Math]::Round($tl.EndTime.TotalSeconds, 2);
+                can_next = [bool]$info.Controls.IsNextEnabled; can_prev = [bool]$info.Controls.IsPreviousEnabled }
     }
   } catch { $out = @{ error = $_.Exception.Message } }
   [Console]::Out.WriteLine(($out | ConvertTo-Json -Compress)); [Console]::Out.Flush()
@@ -183,11 +188,20 @@ class _YTOp:
 
     def execute(self, context):
         global _loading
-        if self.action in ("next", "prev"):
+        if self.action == "next" and not _can("next"):
+            return {'CANCELLED'}     # the page offers no next video (see draw_controls)
+        if self.action == "next" or (self.action == "prev" and _can("prev")):
             with _lock:
                 _loading = (time.time(), _state.get("title") or "")
         _cmds.put(self.action)
         return {'FINISHED'}
+
+
+def _can(action):
+    """Whether the page itself offers next / previous (a playlist or an up-next video).
+    Without it, prev starts the video over and next is greyed out."""
+    with _lock:
+        return _state.get("can_" + action, True) is not False
 
 
 def _is_loading():
@@ -306,7 +320,9 @@ def draw_controls(layout):
     r = layout.row(align=True)
     r.operator(WM_OT_thundertiel_yt_prev.bl_idname, text="", icon='REW')
     r.operator(WM_OT_thundertiel_yt_play_pause.bl_idname, text="", icon='PAUSE' if s.get("playing") else 'PLAY')
-    r.operator(WM_OT_thundertiel_yt_next.bl_idname, text="", icon='FF')
+    nx = r.row(align=True)
+    nx.enabled = _can("next")
+    nx.operator(WM_OT_thundertiel_yt_next.bl_idname, text="", icon='FF')
 
     if err:
         layout.separator(factor=1.5)
