@@ -12,6 +12,7 @@
 # Pins last for this Blender session. A pin is cleared when its window closes.
 
 import bpy, sys
+from . import tabs
 
 SUPPORTED = sys.platform == "win32"
 
@@ -67,7 +68,7 @@ if SUPPORTED:
         return v.value != 0
 
     def list_windows():
-        """(hwnd, title) of the app windows a person would see in Alt+Tab, top first."""
+        """(hwnd, title, class) of the app windows a person would see in Alt+Tab, top first."""
         pid = ctypes.windll.kernel32.GetCurrentProcessId()
         out = []
 
@@ -82,7 +83,7 @@ if SUPPORTED:
                 return True
             title = _text(hwnd)
             if title:
-                out.append((hwnd, title))
+                out.append((hwnd, title, _class(hwnd)))
             return True
         u32.EnumWindows(_EnumProc(cb), None)
         return out
@@ -148,6 +149,15 @@ class WM_OT_thundertiel_pin(bpy.types.Operator):
 
     hwnd: bpy.props.StringProperty(options={'HIDDEN', 'SKIP_SAVE'})
     area: bpy.props.StringProperty(options={'HIDDEN', 'SKIP_SAVE'})
+    tab_index: bpy.props.IntProperty(default=-1, options={'HIDDEN', 'SKIP_SAVE'})
+    tab_name: bpy.props.StringProperty(options={'HIDDEN', 'SKIP_SAVE'})
+
+    @classmethod
+    def description(cls, context, props):
+        if props.tab_index >= 0:
+            return ("Switch that browser window to this tab and pin the window. "
+                    "A browser window shows one tab at a time: switching tabs there changes what Blender shows")
+        return cls.bl_description
 
     def execute(self, context):
         try:
@@ -159,6 +169,8 @@ class WM_OT_thundertiel_pin(bpy.types.Operator):
             return {'CANCELLED'}
         if u32.IsIconic(h):
             u32.ShowWindow(h, SW_SHOWNOACTIVATE)   # un-minimise without taking the focus from Blender
+        if self.tab_index >= 0:
+            tabs.select(h, self.tab_index, self.tab_name)
         _pins[area] = h
         _changed(context)
         return {'FINISHED'}
@@ -199,10 +211,25 @@ class THUNDERTIEL_MT_pin(bpy.types.Menu):
         wins = list_windows()
         if not wins:
             layout.label(text="No windows found")
-        for h, title in wins[:40]:
+        wins = wins[:40]
+        browser_tabs = tabs.tabs_of([h for h, _t, c in wins if c in tabs.BROWSER_CLASSES])
+        for h, title, cls in wins:
+            tl = (browser_tabs or {}).get(h)
+            if tl and len(tl) > 1:
+                # A browser window with several tabs: one row per tab. Picking one
+                # switches the window to it and pins the window.
+                for i, name, sel in tl:
+                    op = layout.operator(WM_OT_thundertiel_pin.bl_idname, text=_short(name),
+                                         icon='PINNED' if h == cur and sel else ('URL' if sel else 'BLANK1'),
+                                         depress=h == cur and sel)
+                    op.hwnd, op.area, op.tab_index, op.tab_name = str(h), area, i, name
+                layout.separator()
+                continue
             op = layout.operator(WM_OT_thundertiel_pin.bl_idname, text=_short(title),
                                  icon='PINNED' if h == cur else 'WINDOW', depress=h == cur)
             op.hwnd, op.area = str(h), area
+        if browser_tabs is None:
+            layout.label(text="Reading browser tabs...", icon='TIME')
 
 
 def draw_button(layout, area):
