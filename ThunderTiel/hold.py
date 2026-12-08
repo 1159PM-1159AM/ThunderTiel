@@ -11,8 +11,10 @@ How (Windows):
     is already a layered window while ThunderTiel is on) and is kept on top
     (TOPMOST), so clicking the window behind gives it the keyboard focus
     without covering Blender. If the area under the mouse has a pinned window
-    (pin.py), that window is lifted right under Blender, so the clicks reach
-    it even if other windows were covering it.
+    (pin.py), that window is lifted to the top of the normal (not topmost)
+    windows, right under Blender, so the clicks reach it even if other windows
+    were covering it. It is never made topmost itself: clicking a topmost
+    window would lift it above Blender.
   - Release: Blender stops being click-through and topmost, the pinned window
     goes back to where it was in the window stack, and Blender gets the focus
     back.
@@ -63,7 +65,7 @@ if SUPPORTED:
 
     GWL_EXSTYLE = -20
     WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_EX_LAYERED = 0x8, 0x20, 0x80000
-    HWND_TOPMOST, HWND_NOTOPMOST = P(-1), P(-2)
+    HWND_TOP, HWND_TOPMOST, HWND_NOTOPMOST = P(0), P(-1), P(-2)
     SWP_FLAGS = 0x1 | 0x2 | 0x10   # NOSIZE | NOMOVE | NOACTIVATE
     GW_HWNDPREV = 3
 
@@ -112,10 +114,11 @@ def start(blender_hwnds, pinned_hwnd=0):
         _h["pinned"] = pinned_hwnd
         _h["pin_prev"] = u32.GetWindow(pinned_hwnd, GW_HWNDPREV) or 0
         _h["pin_was_top"] = bool(_style(pinned_hwnd) & WS_EX_TOPMOST)
-        u32.SetWindowPos(pinned_hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_FLAGS)
     for h in wins:
         u32.SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_FLAGS)   # stays above the pinned / clicked window
         _click_through(h, True)
+    if _h["pinned"] and not _h["pin_was_top"]:
+        u32.SetWindowPos(_h["pinned"], HWND_TOP, 0, 0, 0, 0, SWP_FLAGS)   # top of the normal windows, under Blender
 
 
 def stop():
@@ -124,16 +127,16 @@ def stop():
         return
     _h["on"] = False
     wins = [h for h in _h["blender"] if u32.IsWindow(h)]
-    for h in wins:
-        _click_through(h, False)
-        if h not in _h["was_top"]:
-            u32.SetWindowPos(h, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_FLAGS)
     pw = _h["pinned"]
     if pw and u32.IsWindow(pw) and not _h["pin_was_top"]:
-        u32.SetWindowPos(pw, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_FLAGS)
         prev = _h["pin_prev"]
         if prev and u32.IsWindow(prev) and prev not in wins and not _style(prev) & WS_EX_TOPMOST:
             u32.SetWindowPos(pw, prev, 0, 0, 0, 0, SWP_FLAGS)   # back under the window that was above it
+    for h in wins:                      # after the pinned window, so Blender ends up above it
+        _click_through(h, False)
+        if h not in _h["was_top"]:
+            u32.SetWindowPos(h, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_FLAGS)   # top of the normal windows
+            u32.SetWindowPos(h, HWND_TOP, 0, 0, 0, 0, SWP_FLAGS)
     target = _h["focus"] if _h["focus"] in wins else (wins[0] if wins else None)
     _h.update(blender=[], was_top=set(), pinned=0, pin_prev=0, focus=None)
     if target:
