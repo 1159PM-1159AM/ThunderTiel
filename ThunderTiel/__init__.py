@@ -284,6 +284,83 @@ def get_shader():
     return _shader
 
 
+# ---- Depth for "Keep Models" when Blender's depth can't be trusted.
+# EEVEE (Material Preview / Rendered) only stores a proper scene depth when
+# overlays are on; with Show Overlays off the depth it leaves behind is stale or
+# jittered (it changes every sample while the view moves), so the see-through
+# image flickers or vanishes when orbiting. External engines such as Cycles
+# write no depth at all. In that case clear the depth and draw the visible
+# objects' depth ourselves (colour writes off) before the backdrop.
+DEPTH_TYPES = {'MESH', 'CURVE', 'SURFACE', 'FONT', 'META', 'CURVES', 'POINTCLOUD'}
+_depth_cache = {}   # evaluated data ptr -> GPUBatch (or None: nothing to draw)
+
+def _clear_depth_cache(*_args):
+    _depth_cache.clear()
+
+def _on_depsgraph_update(scene, depsgraph):
+    if any(u.is_updated_geometry for u in depsgraph.updates):
+        _depth_cache.clear()
+
+def _needs_own_depth(space):
+    return (space.shading.type in {'MATERIAL', 'RENDERED'}
+            and not space.overlay.show_overlays)
+
+def _depth_batch(ob, sh):
+    key = ob.data.as_pointer() if ob.data is not None else ob.as_pointer()
+    if key in _depth_cache:
+        return _depth_cache[key]
+    batch = None
+    try:
+        me = ob.to_mesh()
+    except RuntimeError:
+        me = None
+    if me is not None:
+        try:
+            me.calc_loop_triangles()
+            nv, nt = len(me.vertices), len(me.loop_triangles)
+            if nv and nt:
+                co = np.empty(nv * 3, dtype=np.float32)
+                me.vertices.foreach_get("co", co)
+                tri = np.empty(nt * 3, dtype=np.int32)
+                me.loop_triangles.foreach_get("vertices", tri)
+                batch = batch_for_shader(sh, 'TRIS', {"pos": co.reshape(-1, 3)},
+                                         indices=tri.reshape(-1, 3))
+        finally:
+            ob.to_mesh_clear()
+    _depth_cache[key] = batch
+    return batch
+
+def draw_model_depth(context):
+    space = context.space_data
+    depsgraph = context.evaluated_depsgraph_get()
+    sh = gpu.shader.from_builtin('UNIFORM_COLOR')
+    gpu.state.color_mask_set(False, False, False, False)
+    gpu.state.depth_mask_set(True)
+    gpu.state.active_framebuffer_get().clear(depth=1.0)
+    gpu.state.depth_test_set('LESS_EQUAL')
+    sh.bind()
+    sh.uniform_float("color", (0.0, 0.0, 0.0, 1.0))
+    try:
+        for inst in depsgraph.object_instances:
+            ob = inst.object
+            if ob.type not in DEPTH_TYPES or ob.display_type in {'WIRE', 'BOUNDS'}:
+                continue
+            owner = inst.parent if inst.is_instance else ob
+            if owner is None or not owner.original.visible_get(viewport=space):
+                continue
+            if not inst.is_instance and not inst.show_self:
+                continue
+            batch = _depth_batch(ob, sh)
+            if batch is None:
+                continue
+            with gpu.matrix.push_pop():
+                gpu.matrix.multiply_matrix(inst.matrix_world)
+                batch.draw(sh)
+    finally:
+        gpu.state.color_mask_set(True, True, True, True)
+        gpu.state.depth_mask_set(False)
+
+
 def draw_backdrop():
     p = bpy.context.window_manager.thundertiel_props
     if not p.see_through or p.opacity >= 100:
@@ -329,6 +406,8 @@ def draw_backdrop():
             hole = (x0 / r.width, y0 / r.height, x1 / r.width, y1 / r.height)
         gpu.state.depth_test_set('NONE')
     else:
+        if p.keep_models and _needs_own_depth(bpy.context.space_data):
+            draw_model_depth(bpy.context)
         gpu.state.depth_test_set('LESS' if p.keep_models else 'NONE')
     sh.bind()
     sh.uniform_float("depth", 0.999999)   # just in front of the cleared far plane
@@ -436,6 +515,10 @@ def set_enabled(on):
             t.start()
         if not bpy.app.timers.is_registered(redraw_tick):
             bpy.app.timers.register(redraw_tick, first_interval=0.0)
+        if _on_depsgraph_update not in bpy.app.handlers.depsgraph_update_post:
+            bpy.app.handlers.depsgraph_update_post.append(_on_depsgraph_update)
+        if _clear_depth_cache not in bpy.app.handlers.frame_change_post:
+            bpy.app.handlers.frame_change_post.append(_clear_depth_cache)
     else:
         for h in _state["excluded"]:
             set_capture_excluded(h, False)
@@ -458,6 +541,11 @@ def set_enabled(on):
             _state["frames"].clear()
             _state["rects"] = {}
         _state["uploaded"].clear()
+        if _on_depsgraph_update in bpy.app.handlers.depsgraph_update_post:
+            bpy.app.handlers.depsgraph_update_post.remove(_on_depsgraph_update)
+        if _clear_depth_cache in bpy.app.handlers.frame_change_post:
+            bpy.app.handlers.frame_change_post.remove(_clear_depth_cache)
+        _depth_cache.clear()
     tag_redraw_all(bpy.context.window_manager)
 
 def _redraw_on_change(props, context):
