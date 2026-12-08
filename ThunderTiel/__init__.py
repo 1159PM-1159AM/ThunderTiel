@@ -173,6 +173,8 @@ import threading
 _state = {"hwnd": None, "handler": None, "timer_on": False,
           "image_handler": None,
           "areas_off": set(),  # area ptrs the user turned see-through off for (header bird button)
+          "areas_known": set(),  # every 3D Viewport / Image Editor area seen so far
+          "areas_seeded": False, # areas_known holds the file's areas (set on the first look)
           "excluded": set(),  # every Blender window hidden from capture (main + floating)
           "win_hwnds": {},    # Blender window ptr -> HWND
           "win_keys": None,   # window ptrs win_hwnds was built for
@@ -498,6 +500,35 @@ def draw_backdrop():
     gpu.state.blend_set('NONE')
 
 
+def note_new_areas():
+    """New areas (a split, a new window, a new workspace) start with see-through off.
+    The areas already in the file when ThunderTiel first looks keep it on. Every
+    screen is looked at, not only the shown ones, so switching workspace tabs
+    doesn't count as new."""
+    known, off = _state["areas_known"], _state["areas_off"]
+    seeded = _state["areas_seeded"]
+    for screen in bpy.data.screens:
+        for area in screen.areas:
+            if area.type in AREA_TYPES:
+                k = area.as_pointer()
+                if k not in known:
+                    known.add(k)
+                    if seeded:
+                        off.add(k)
+    _state["areas_seeded"] = True
+
+@bpy.app.handlers.persistent
+def _forget_areas(*_):
+    """Another file was opened: its areas are the file's own, not new ones."""
+    _state["areas_known"].clear()
+    _state["areas_off"].clear()
+    _state["areas_seeded"] = False
+    try:
+        note_new_areas()
+    except Exception:
+        pass
+
+
 def redraw_tick():
     """Main thread: publish viewport rects to the capture thread, redraw when a new frame is in."""
     wm = bpy.context.window_manager
@@ -508,6 +539,7 @@ def redraw_tick():
         return None
     try:
         refresh_windows(wm)
+        note_new_areas()
         rects, areas = {}, {}
         for win in wm.windows:
             whwnd = _state["win_hwnds"].get(win.as_pointer())
@@ -894,8 +926,12 @@ def register():
         header.append(fn)
     undo_old_magenta_theme()
     add_shortcuts()
+    if _forget_areas not in bpy.app.handlers.load_post:
+        bpy.app.handlers.load_post.append(_forget_areas)
 
 def unregister():
+    if _forget_areas in bpy.app.handlers.load_post:
+        bpy.app.handlers.load_post.remove(_forget_areas)
     if SUPPORTED:
         snip.unregister()
     free_icons()
