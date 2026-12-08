@@ -83,6 +83,35 @@ public static class TTWin {
     } catch {}
     return false;
   }
+  static bool Invoke(AutomationElement b) {
+    object p;
+    if (b == null || !b.TryGetCurrentPattern(InvokePattern.Pattern, out p)) return false;
+    ((InvokePattern)p).Invoke();
+    return true;
+  }
+  // Press the page's own button through accessibility, without bringing the browser
+  // to the front. Shorts: the up / down buttons, found by their page id
+  // (navigation-button-up / -down), so the YouTube language doesn't matter.
+  // Normal video: the player's Next button, whose name ends in "(SHIFT+n)" in every
+  // language. Returns false when there is no such button.
+  static bool InvokeQuiet(IntPtr win, bool forward) {
+    try {
+      var root = AutomationElement.FromHandle(win);
+      var nav = root.FindFirst(TreeScope.Descendants, new PropertyCondition(
+        AutomationElement.AutomationIdProperty, forward ? "navigation-button-down" : "navigation-button-up"));
+      if (nav != null) {
+        var btn = nav.FindFirst(TreeScope.Subtree, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button));
+        if (Invoke(btn)) return true;
+      }
+      if (!forward) return false;
+      var all = root.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button));
+      foreach (AutomationElement b in all) {
+        string n = b.Current.Name ?? "";
+        if (n.IndexOf("SHIFT+N", StringComparison.OrdinalIgnoreCase) >= 0) return Invoke(b);
+      }
+    } catch {}
+    return false;
+  }
   static void Key(byte vk, bool ext) {
     uint f = ext ? 1u : 0u;
     keybd_event(vk, 0, f, UIntPtr.Zero); keybd_event(vk, 0, f | 2u, UIntPtr.Zero);
@@ -96,6 +125,16 @@ public static class TTWin {
       if (t.Contains(title) && t.Contains("YouTube")) { win = h; return false; }
       return true; }, IntPtr.Zero);
     if (win == IntPtr.Zero) return forward ? "Open the YouTube tab in the browser to skip" : "restart";
+    // First try without switching windows. If the browser takes the focus anyway,
+    // hand it straight back to Blender.
+    IntPtr fg = GetForegroundWindow();
+    if (InvokeQuiet(win, forward)) {
+      for (int i = 0; i < 6; i++) {
+        Thread.Sleep(25);
+        if (GetForegroundWindow() != fg && fg != IntPtr.Zero) { Focus(fg); break; }
+      }
+      return "";
+    }
     bool shorts = IsShorts(win);
     if (!forward && !shorts) return "restart";
     for (int i = 0; i < 40 && Held(); i++) Thread.Sleep(25);
