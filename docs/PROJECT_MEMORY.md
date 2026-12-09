@@ -57,4 +57,4 @@ See-through works by excluding Blender from capture (`WDA_EXCLUDEFROMCAPTURE`). 
 - [ ] Pin window: the FPS fix (GPU subregion copy) is untested.
 - [ ] Updater needs a new GitHub version tag. The repo has no tags or releases since 2026-12-07.
 - [x] Save the memory to Git: committed here as `docs/PROJECT_MEMORY.md` (PR 36, merged 2026-12-09).
-- [ ] Release zip with only the ThunderTiel folder: PR 38 (2026-12-09) adds `.gitattributes` export-ignore (Source_Files, docs, README, dotfiles) and a workflow that attaches `ThunderTiel_v<ver>.zip` to each v* release. Before it, `ThunderTiel-1.0.1.zip` was GitHub's auto source zip of the whole repo.
+- [x] Release zip with only the ThunderTiel folder: PR 38 (merged 2026-12-09) adds `.gitattributes` export-ignore (Source_Files, docs, README, dotfiles) and a workflow that attaches `ThunderTiel_v<ver>.zip` to each v* release. Before it, `ThunderTiel-1.0.1.zip` was GitHub's auto source zip of the whole repo.
