@@ -1,0 +1,58 @@
+# ThunderTiel Project Memory
+
+_Last updated: 2026-12-09 · Yamp_
+
+## Project overview and repo
+
+ThunderTiel is a Blender add-on, formerly See View and a fork of GhostView. It lets a 3D Viewport show the screen behind Blender.
+
+- Repo: [1159PM-1159AM/ThunderTiel](https://github.com/1159PM-1159AM/ThunderTiel). It was renamed from Spider1642/See-view on 2026-12-01.
+- Legacy layout: an add-on folder `ThunderTiel/` with `__init__.py`, `dda.py` and `icons/`. No `blender_manifest.toml` yet.
+- Blender 5.2.3 on Windows. The user installs by copying the folder into the Blender addons directory.
+- Repo history was rewritten on 2026-12-07 to one orphan commit, `ThunderTiel 1.0.2`. No LICENSE is in the repo, by Yamp's choice.
+
+## Working rules and preferences
+
+- Merge only when Yamp replies "เมิจ" to a merge request. Never merge on your own.
+- All changes go under the GitHub account 1159PM-1159AM. Standing rule from 2026-12-06. Author in `bl_info` is 1159PM.
+- Commits use the author `1159PM-1159AM` (set in the clone's git config). PRs are opened from the linked account, Spider1642.
+- Replies to Yamp are in Thai. Show the UI in the top bar on the right: toggle, 0-100% slider, lock.
+- Yamp supplies his own bird icon images. The user has rejected several icon variants, so don't propose redesigns unasked.
+- Review requests to Spider1642 fail, because Spider1642 is the PR author. The repo has no CI.
+
+## Feature history and decisions
+
+### Merged
+
+- PR 15, bird icon: `icons/bird_on.png` and `bird_off.png`, 64x64.
+- PR 16, logo flash on toggle: 1 s hold, 0.3 s fade, label "ThunderTiel : On/Off".
+- PR 19 and 29, YouTube controls in the VIEW3D header, flush right. Seek slider, REW/PLAY/FF. Controlled by hidden PowerShell and SMTC.
+- PR 23, Snipaste F1 helper: the key is swallowed and re-sent to Snipaste.
+- PR 27, overlays off: clear and draw model depth ourselves.
+- PR 28, multi-monitor: one DXGI duplicator per monitor.
+- PR 30 and 32, skip: UIA Invoke first, then focus the browser and send Shift+N.
+- PR 31, pin window: Windows Graphics Capture, per area.
+- PR 33, new areas start see-through off.
+- PR 34, hold-to-control: hold key (default Caps Lock) makes Blender click-through.
+- PR 35, README rewrite, docs only.
+
+### Dropped by Yamp, do not re-propose
+
+- Dot-pattern see-through (PR 18).
+- Browser extension, queue list, N-panel tab for YouTube.
+- 10 s skip buttons (PR 20).
+- Shorts next and previous via SMTC or arrow keys (PR 21 and 22).
+- Tab pinning (`tabs.py`).
+- YouTube Data API idea. It is metadata only, so Yamp dropped it on 2026-12-08.
+- Media keys and keyboard hooks (PR 9).
+
+### Approach
+
+See-through works by excluding Blender from capture (`WDA_EXCLUDEFROMCAPTURE`). It captures the screen behind each 3D Viewport with DXGI Desktop Duplication, falling back to GDI. It draws the capture in `POST_VIEW` behind the models, using depth. Colour-key and whole-window alpha were rejected.
+
+## Open items
+
+- [ ] Hold-to-control (PR 34) has not been tried in Blender yet. Ask Yamp for feedback before building on it.
+- [ ] Pin window: the FPS fix (GPU subregion copy) is untested.
+- [ ] Updater needs a new GitHub version tag. The repo has no tags or releases since 2026-12-07.
+- [x] Save the memory to Git: kept as a separate doc, and committed here as `docs/PROJECT_MEMORY.md` on 2026-12-09.
