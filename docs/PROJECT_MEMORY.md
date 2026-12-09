@@ -14,6 +14,8 @@ ThunderTiel is a Blender add-on, formerly See View and a fork of GhostView. It l
 ## Working rules and preferences
 
 - Merge only when Yamp replies "เมิจ" to a merge request. Never merge on your own.
+- Exception (2026-12-09): PRs that only update this memory file may be merged by Claude without asking.
+- Whenever the project memory changes, update `docs/PROJECT_MEMORY.md` in the repo too, through a PR. Standing rule from 2026-12-09.
 - All changes go under the GitHub account 1159PM-1159AM. Standing rule from 2026-12-06. Author in `bl_info` is 1159PM.
 - Commits use the author `1159PM-1159AM` (set in the clone's git config). PRs are opened from the linked account, Spider1642.
 - Replies to Yamp are in Thai. Show the UI in the top bar on the right: toggle, 0-100% slider, lock.
@@ -55,4 +57,4 @@ See-through works by excluding Blender from capture (`WDA_EXCLUDEFROMCAPTURE`). 
 - [ ] Hold-to-control (PR 34) has not been tried in Blender yet. Ask Yamp for feedback before building on it.
 - [ ] Pin window: the FPS fix (GPU subregion copy) is untested.
 - [ ] Updater needs a new GitHub version tag. The repo has no tags or releases since 2026-12-07.
-- [x] Save the memory to Git: kept as a separate doc, and committed here as `docs/PROJECT_MEMORY.md` on 2026-12-09.
+- [x] Save the memory to Git: committed here as `docs/PROJECT_MEMORY.md` (PR 36, merged 2026-12-09).
