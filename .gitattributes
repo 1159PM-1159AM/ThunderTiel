@@ -1,7 +1,4 @@
-# Keep GitHub's "Source code (zip)" down to the add-on folder only.
-.gitattributes export-ignore
-.gitignore export-ignore
-.github export-ignore
-README.md export-ignore
-Source_Files export-ignore
-docs export-ignore
+# Keep GitHub's "Source code (zip)" down to the add-on folder only:
+# leave out everything at the repo root except ThunderTiel/.
+/* export-ignore
+/ThunderTiel -export-ignore
