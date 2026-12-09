@@ -9,7 +9,7 @@ A Blender add-on (Windows only) that makes the background of the 3D Viewport and
 
 ## Installation
 
-1. Download this project and copy the `ThunderTiel` folder (the one containing `__init__.py`) into
+1. Download `ThunderTiel_v<version>.zip` from the latest [Release](https://github.com/1159PM-1159AM/ThunderTiel/releases/latest), unzip it, and copy the `ThunderTiel` folder (the one containing `__init__.py`) into
    `%APPDATA%\Blender Foundation\Blender\5.2\scripts\addons\`
 2. Open Blender, go to **Edit > Preferences > Add-ons**, and enable **ThunderTiel**.
 
