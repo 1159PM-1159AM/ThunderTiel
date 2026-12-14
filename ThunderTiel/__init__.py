@@ -647,9 +647,14 @@ def pin_under_cursor():
 def _on_hold(on):
     """Control-behind key toggled on / off (see hold.py)."""
     if not on:
+        was = hold.holding()
         hold.stop()
-    elif _state["excluded"]:
-        hold.start(list(_state["excluded"]), pin_under_cursor())
+    else:
+        was = False
+        if _state["excluded"]:
+            hold.start(list(_state["excluded"]), pin_under_cursor())
+    if hold.holding() != was:   # flash the bird: "ThunderTiel See : On/Off"
+        preview.show(bpy.context, hold.holding(), label="ThunderTiel See")
 
 
 def tag_redraw_all(wm):

@@ -19,7 +19,7 @@ HOLD = 1.0           # seconds fully visible
 FADE = 0.3           # seconds to fade out after that
 
 _cache = {}          # "on"/"off" -> (w, h, Buffer) and ("tex", key) -> GPUTexture
-_shown = {"area": None, "rect": None, "on": True, "handler": None, "start": 0.0}
+_shown = {"area": None, "rect": None, "on": True, "label": "ThunderTiel", "handler": None, "start": 0.0}
 
 
 def _load(key):
@@ -77,7 +77,7 @@ def _draw():
         "texCoord": ((0, 0), (1, 0), (1, 1), (0, 1))}).draw(sh)
     gpu.state.blend_set('NONE')
     # Status label centred under the logo, with a shadow so it reads on any background.
-    text = "ThunderTiel : On" if _shown["on"] else "ThunderTiel : Off"
+    text = "%s : %s" % (_shown["label"], "On" if _shown["on"] else "Off")
     f = 0
     blf.size(f, TEXT_SIZE * s)
     tw = blf.dimensions(f, text)[0]
@@ -150,11 +150,15 @@ def _tick():
     return 1 / 30 if t >= HOLD else HOLD - t
 
 
-def show(context, on, area=None):
-    """Flash the on/off logo. area: the editor whose header bird was clicked."""
+def show(context, on, area=None, label="ThunderTiel"):
+    """Flash the on/off logo. area: the editor whose header bird was clicked.
+    label: text before " : On/Off" (the Caps Lock toggle uses "ThunderTiel See")."""
     try:
         logo = _load("on" if on else "off")
         screen = context.window.screen if context.window else context.screen
+        if screen is None:   # from a timer (no window): the main Blender window
+            wins = context.window_manager.windows
+            screen = wins[0].screen if len(wins) else None
         if not logo or screen is None:
             return
         _hide()
@@ -169,7 +173,7 @@ def show(context, on, area=None):
             handlers.append((space_cls, space_cls.draw_handler_add(_draw, (), 'UI', 'POST_PIXEL'), 'UI'))
         except Exception:
             pass
-        _shown.update(area=target.as_pointer(), rect=rect, on=on, handler=handlers,
+        _shown.update(area=target.as_pointer(), rect=rect, on=on, label=label, handler=handlers,
                       start=time.monotonic())
         target.tag_redraw()
         if not bpy.app.timers.is_registered(_tick):
