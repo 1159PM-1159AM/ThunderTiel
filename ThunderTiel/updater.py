@@ -13,8 +13,8 @@ from pathlib import PurePosixPath
 # Release folder on Google Drive: versions.json and every ThunderTiel_v<version>.zip live here.
 DRIVE_FOLDER = "https://drive.google.com/drive/folders/137bTzq-XxafA6-EEWFWcLlErdd6NpLxO"
 # Google Drive file ID (or share link) of versions.json in DRIVE_FOLDER, shared as "Anyone with the link".
-# TODO: the folder has no versions.json yet. Upload one (content: []) and paste its link here.
-JSON_FILE_ID = ""
+# https://drive.google.com/file/d/160wZXCMWNNf1XIv4gjCWfTk1U0SO-BWU/view
+JSON_FILE_ID = "160wZXCMWNNf1XIv4gjCWfTk1U0SO-BWU"
 
 ADDON_DIR = os.path.dirname(os.path.abspath(__file__))
 ADDON_NAME = "ThunderTiel"
