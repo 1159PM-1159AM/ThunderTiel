@@ -14,6 +14,8 @@ How (Windows):
     (pin.py), that window is made topmost too, right under Blender, so the
     clicks reach it even if other windows were covering it. Clicking it lifts
     it above Blender, so Blender is put back on top every 30 ms while on.
+    If the clicked window is full screen (YouTube full screen in the browser),
+    Windows hides the taskbar under it, so the taskbar is put back on top.
   - 2nd press: Blender stops being click-through and topmost, the pinned window
     goes back to where it was in the window stack, and Blender gets the focus
     back.
@@ -65,6 +67,10 @@ if SUPPORTED:
         (u32.AttachThreadInput, wt.BOOL, [wt.DWORD, wt.DWORD, wt.BOOL]),
         (k32.GetCurrentThreadId, wt.DWORD, []),
         (u32.GetAsyncKeyState, ctypes.c_short, [ctypes.c_int]),
+        (u32.FindWindowW, P, [wt.LPCWSTR, wt.LPCWSTR]),
+        (u32.FindWindowExW, P, [P, P, wt.LPCWSTR, wt.LPCWSTR]),
+        (u32.GetWindowRect, wt.BOOL, [P, ctypes.POINTER(wt.RECT)]),
+        (u32.MonitorFromWindow, P, [P, wt.DWORD]),
     ]:
         fn.restype, fn.argtypes = res, args
 
@@ -84,6 +90,29 @@ if SUPPORTED:
         else:
             st &= ~WS_EX_TRANSPARENT
         u32.SetWindowLongW(h, GWL_EXSTYLE, st)
+
+    class _MONITORINFO(ctypes.Structure):
+        _fields_ = [("cbSize", wt.DWORD), ("rcMonitor", wt.RECT), ("rcWork", wt.RECT), ("dwFlags", wt.DWORD)]
+
+    u32.GetMonitorInfoW.restype, u32.GetMonitorInfoW.argtypes = wt.BOOL, [P, ctypes.POINTER(_MONITORINFO)]
+
+    def _covers_monitor(h):
+        """True if window h fills its whole monitor (full-screen video, game...)."""
+        r, mi = wt.RECT(), _MONITORINFO()
+        mi.cbSize = ctypes.sizeof(mi)
+        mon = u32.MonitorFromWindow(h, 2)   # MONITOR_DEFAULTTONEAREST
+        if not (mon and u32.GetWindowRect(h, ctypes.byref(r)) and u32.GetMonitorInfoW(mon, ctypes.byref(mi))):
+            return False
+        m = mi.rcMonitor
+        return r.left <= m.left and r.top <= m.top and r.right >= m.right and r.bottom >= m.bottom
+
+    def _raise_taskbars():
+        """Put the taskbar of every monitor back on top, without giving it the focus."""
+        for cls in ("Shell_TrayWnd", "Shell_SecondaryTrayWnd"):
+            h = u32.FindWindowExW(None, None, cls, None)
+            while h:
+                u32.SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_FLAGS)
+                h = u32.FindWindowExW(None, h, cls, None)
 
     def _focus(h):
         """Give the keyboard focus back to Blender (Windows only lets the app in front
@@ -183,10 +212,34 @@ def start(blender_hwnds, pinned_hwnd=0):
         _click_through(h, True)
     if _h["pinned"] and not bpy.app.timers.is_registered(_keep_on_top):
         bpy.app.timers.register(_keep_on_top, first_interval=KEEP_TOP)
+    if not bpy.app.timers.is_registered(_keep_taskbar):
+        bpy.app.timers.register(_keep_taskbar, first_interval=KEEP_TASKBAR)
     _show_frame(True)
 
 
 KEEP_TOP = 0.03
+KEEP_TASKBAR = 0.2
+_taskbar_after = {"n": 0}          # taskbar re-raises still to do after turning off
+
+
+def _keep_taskbar():
+    """A click through Blender gives the focus to the window behind. If that is a
+    full-screen window (YouTube full screen in the browser), Windows hides the
+    taskbar under it, although Blender covers the window. Put the taskbar back on
+    top while that window has the focus, and for a moment after turning off."""
+    try:
+        if _h["on"]:
+            fg = u32.GetForegroundWindow()
+            if fg and fg not in _h["blender"] and _covers_monitor(fg):
+                _raise_taskbars()
+            return KEEP_TASKBAR
+        if _taskbar_after["n"] > 0:
+            _taskbar_after["n"] -= 1
+            _raise_taskbars()
+            return 0.25
+    except Exception as e:
+        print("ThunderTiel: taskbar raise failed:", e)
+    return None
 
 
 def _keep_on_top():
@@ -214,6 +267,11 @@ def stop():
     wins = [h for h in _h["blender"] if u32.IsWindow(h)]
     if bpy.app.timers.is_registered(_keep_on_top):
         bpy.app.timers.unregister(_keep_on_top)
+    # Windows decides a moment after Blender gets the focus back whether to show the
+    # taskbar again, so keep raising it for about a second.
+    _taskbar_after["n"] = 4
+    if not bpy.app.timers.is_registered(_keep_taskbar):
+        bpy.app.timers.register(_keep_taskbar, first_interval=0.05)
     pw = _h["pinned"]
     if pw and u32.IsWindow(pw) and not _h["pin_was_top"]:
         u32.SetWindowPos(pw, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_FLAGS)   # before Blender, so Blender ends up above it
