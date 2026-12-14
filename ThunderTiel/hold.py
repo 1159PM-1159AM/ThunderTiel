@@ -105,17 +105,18 @@ def holding():
 
 
 # ---------------------------------------------------------------- yellow frame
-# While on, every 3D Viewport and Image Editor gets a yellow frame around the whole
+# While on, every 3D Viewport and Image Editor with see-through on gets a yellow frame around the whole
 # editor (header included), so it's clear that clicks go to the window behind.
 FRAME_COLOR = (1.0, 0.85, 0.0, 1.0)
 FRAME_PX = 3                       # at 100% UI scale
 FRAME_REGIONS = ('WINDOW', 'HEADER', 'TOOL_HEADER', 'TOOLS', 'UI')
 _frame = []                        # [(space class, handler, region type)]
+area_is_on = lambda area: True     # set by __init__: is see-through on in this area?
 
 
 def _draw_frame():
     a, r = bpy.context.area, bpy.context.region
-    if a is None or r is None:
+    if a is None or r is None or not area_is_on(a):
         return
     t = max(1.0, FRAME_PX * bpy.context.preferences.system.ui_scale)
     # the whole editor's outline in this region's coordinates; the region clips it

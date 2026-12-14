@@ -1016,6 +1016,7 @@ def register():
     preview.register()
     pin.register()
     youtube.register(pin_button=_draw_pin_button)
+    hold.area_is_on = lambda a: a.as_pointer() not in _state["areas_off"]
     addon = bpy.context.preferences.addons.get(__package__)
     if addon and addon.preferences:
         youtube.set_enabled(addon.preferences.show_youtube)
