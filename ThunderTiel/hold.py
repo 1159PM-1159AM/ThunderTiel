@@ -1,20 +1,20 @@
-"""Hold-to-control: while the hold key is held down (Caps Lock by default), the
+"""Control the window behind: press the key once (Caps Lock by default) and the
 mouse goes through Blender to the window behind it, so you can click, scroll or
-type in YouTube, PureRef, etc. without leaving Blender. Let go and Blender
-takes the focus back.
+type in YouTube, PureRef, etc. without leaving Blender. Press it again and
+Blender takes the clicks and the focus back. (It used to work only while held.)
 
 How (Windows):
   - The key is caught by the F1 helper's keyboard hook (snip.py), outside
     Blender, so the press, its repeats and its release never reach any app,
     even after the focus has moved to the window behind.
-  - Press: every Blender window becomes click-through (WS_EX_TRANSPARENT; it
+  - 1st press: every Blender window becomes click-through (WS_EX_TRANSPARENT; it
     is already a layered window while ThunderTiel is on) and is kept on top
     (TOPMOST), so clicking the window behind gives it the keyboard focus
     without covering Blender. If the area under the mouse has a pinned window
     (pin.py), that window is made topmost too, right under Blender, so the
     clicks reach it even if other windows were covering it. Clicking it lifts
-    it above Blender, so Blender is put back on top every 30 ms while held.
-  - Release: Blender stops being click-through and topmost, the pinned window
+    it above Blender, so Blender is put back on top every 30 ms while on.
+  - 2nd press: Blender stops being click-through and topmost, the pinned window
     goes back to where it was in the window stack, and Blender gets the focus
     back.
 """
@@ -104,7 +104,7 @@ def holding():
 
 
 def start(blender_hwnds, pinned_hwnd=0):
-    """Key pressed: make Blender click-through, lift the pinned window (if any) under it."""
+    """Toggled on: make Blender click-through, lift the pinned window (if any) under it."""
     if not SUPPORTED or _h["on"]:
         return
     wins = [h for h in blender_hwnds if h and u32.IsWindow(h)]
@@ -130,7 +130,7 @@ KEEP_TOP = 0.03
 
 
 def _keep_on_top():
-    """While held: a click on the (topmost) pinned window lifts it above Blender; put Blender back on top."""
+    """While on: a click on the (topmost) pinned window lifts it above Blender; put Blender back on top."""
     if not _h["on"] or not _h["pinned"]:
         return None
     pw = _h["pinned"]
@@ -146,7 +146,7 @@ def _keep_on_top():
 
 
 def stop():
-    """Key released: Blender takes clicks and the focus again."""
+    """Toggled off: Blender takes clicks and the focus again."""
     if not SUPPORTED or not _h["on"]:
         return
     _h["on"] = False
@@ -199,7 +199,7 @@ def picking():
 class WM_OT_thundertiel_pick_hold_key(bpy.types.Operator):
     bl_idname = "wm.thundertiel_pick_hold_key"
     bl_label = "Pick Hold Key"
-    bl_description = ("Click, then press the key to hold for controlling the window behind Blender "
+    bl_description = ("Click, then press the key that turns controlling the window behind Blender on and off "
                       "(Esc cancels). While ThunderTiel is on and Blender is in front, this key "
                       "no longer reaches Blender")
 

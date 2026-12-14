@@ -645,7 +645,7 @@ def pin_under_cursor():
 
 
 def _on_hold(on):
-    """Hold-to-control key pressed / released (see hold.py)."""
+    """Control-behind key toggled on / off (see hold.py)."""
     if not on:
         hold.stop()
     elif _state["excluded"]:
@@ -931,7 +931,7 @@ class ThunderTielPreferences(bpy.types.AddonPreferences):
             return split.row(align=True)
 
         line("Media Controls").prop(self, "show_youtube", text="Show in 3D Viewport Header")
-        row = line("Hold to Control Window Behind")
+        row = line("Toggle Control of Window Behind")
         row.operator(hold.WM_OT_thundertiel_pick_hold_key.bl_idname,
                      text="Press a key... (Esc cancels)" if hold.picking() else hold.key_name(self.hold_vk),
                      icon='EVENT_ESC' if hold.picking() else 'KEYINGSET', depress=hold.picking())

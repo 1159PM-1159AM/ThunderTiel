@@ -18,10 +18,10 @@ at once even while Blender is busy (a hook inside Blender's Python was timed
 out by Windows). If Blender does not answer within 0.7 s, the helper passes F1
 on anyway, so F1 is never lost. When ThunderTiel is off, F1 is left alone.
 
-The same helper also watches the hold-to-control key (hold.py): pressed while
-Blender is in front and ThunderTiel is on, the key is swallowed (its repeats
-and its release too, wherever the focus has gone meanwhile) and the helper
-tells Blender "HOLD 1" / "HOLD 0".
+The same helper also watches the control-behind toggle key (hold.py): pressed
+while Blender is in front and ThunderTiel is on, it tells Blender "HOLD 1";
+pressed again (wherever the focus has gone meanwhile) "HOLD 0". The key, its
+repeats and its release are swallowed.
 """
 
 import bpy, os, sys, time, base64, threading, subprocess, collections
@@ -52,7 +52,7 @@ public static class ThunderTielF1 {
     static volatile bool armed, busy;
     static bool held;
     static volatile uint holdVk, blenderPid;   // hold-to-control key (0 = none) and Blender's process id
-    static bool holding;
+    static bool holding, keyDown;   // toggled on / the key is down from a press we used
     static readonly AutoResetEvent go = new AutoResetEvent(false);
 
     static IntPtr Hook(int n, IntPtr w, IntPtr l) {
@@ -61,12 +61,17 @@ public static class ThunderTielF1 {
             if (holdVk != 0 && k.vk == holdVk && (k.flags & LLKHF_INJECTED) == 0) {
                 int msg = w.ToInt32();
                 bool down = msg == 0x100 || msg == 0x104;
-                if (holding) {                 // swallow repeats and the release, wherever the focus is now
-                    if (!down) { holding = false; Say("HOLD 0"); }
+                if (keyDown) {                 // repeats and the release of a press used below
+                    if (!down) keyDown = false;
                     return (IntPtr)1;
                 }
-                if (down && armed && BlenderInFront()) {
-                    holding = true;
+                if (down && holding) {         // 2nd press, wherever the focus is now: back to Blender
+                    holding = false; keyDown = true;
+                    Say("HOLD 0");
+                    return (IntPtr)1;
+                }
+                if (down && armed && BlenderInFront()) {   // 1st press: control the window behind
+                    holding = true; keyDown = true;
                     Say("HOLD 1");
                     return (IntPtr)1;
                 }
@@ -113,9 +118,9 @@ public static class ThunderTielF1 {
     }
 
     public static void Start() { Thread t = new Thread(Loop); t.IsBackground = true; t.Start(); }
-    public static void Arm(bool on) { armed = on; }
+    public static void Arm(bool on) { armed = on; if (!on) holding = false; }
     public static void Go() { go.Set(); }
-    public static void Hold(uint vk, uint pid) { holdVk = vk; blenderPid = pid; }
+    public static void Hold(uint vk, uint pid) { holdVk = vk; blenderPid = pid; holding = false; }
 }
 """
 
