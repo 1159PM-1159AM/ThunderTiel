@@ -538,9 +538,21 @@ def draw_controls(layout):
 # controls just after the first spacer that follows the transform settings.
 # Modes without those settings there (sculpt, paint) show no controls, as before.
 # If a Blender version has no draw_xform_template, they go at the right end instead.
+#
+# Another add-on can take the header draw over after us (put its own copy of Blender's
+# draw on the class, wrap it in a way that skips ours, or re-register the header).
+# Then the transform settings get the plain layout and the controls vanished. Now:
+# that draw shows the controls right after the transform settings instead, and the
+# timer hooks the header again (a few times at most), so they go back to the right.
 _orig_xform = None
-_orig_draw = None
-_draw_owner = None   # the list or class _orig_draw was taken from (see register)
+_base_xform = None   # Blender's own draw_xform_template, from the first hook
+_in_xform = False
+_hooks = []          # [(owner, wrapper, orig)]: where each draw wrapper was put (see _hook_draw)
+_hooked_cls = None   # the VIEW3D_HT_header class that got the hooks
+_unhooked = False    # a header draw just went past our wrapper (set while drawing)
+_rehooks = 0
+MAX_REHOOKS = 3
+_active = False      # wrappers left behind after unregister just call through
 _pin_button = None   # draws ThunderTiel's Pin button right before the controls (set by register)
 
 
@@ -599,25 +611,94 @@ class _HeaderProxy:
         return getattr(self._h, name)
 
 
-def _draw_with_controls(self, context):
-    if context.region and context.region.type == 'HEADER':
-        _orig_draw(_HeaderProxy(self), context)
-    else:
-        _orig_draw(self, context)
+def _make_draw(orig):
+    def _draw_with_controls(self, context):
+        if (_active and not isinstance(self, _HeaderProxy)
+                and context.region and context.region.type == 'HEADER'):
+            orig(_HeaderProxy(self), context)
+        else:
+            orig(self, context)
+    _draw_with_controls._thundertiel = True
+    return _draw_with_controls
 
 def _xform_with_controls(layout, context):
-    _orig_xform(layout._l if isinstance(layout, _LayoutProxy) else layout, context)
-    if isinstance(layout, _LayoutProxy):
+    global _unhooked, _in_xform
+    if _in_xform:   # another add-on's wrapper around ours called back into us
+        _base_xform(layout, context)
+        return
+    proxy = isinstance(layout, _LayoutProxy)
+    _in_xform = True
+    try:
+        _orig_xform(layout._l if proxy else layout, context)
+    finally:
+        _in_xform = False
+    if proxy:
         layout.arm()
+    elif _active:
+        # This header draw doesn't go through our wrapper: show the controls here
+        # rather than not at all, and let the timer hook the header again.
+        _unhooked = True
+        layout.separator(factor=2)
+        _draw_spot(layout, context)
+_xform_with_controls._thundertiel = True
 
 def _header_fallback(self, context):
     if _orig_xform is None:
         _draw_spot(self.layout, context)
 
 
+def _hook_draw(H):
+    """Wrap the header's draw. If other add-ons appended to the header, H.draw is
+    Blender's wrapper and the real draw is the first entry of its _draw_funcs list."""
+    funcs = getattr(H.draw, "_draw_funcs", None)
+    if funcs:
+        w = _make_draw(funcs[0])
+        _hooks.append((funcs, w, funcs[0]))
+        funcs[0] = w
+    else:
+        w = _make_draw(H.draw)
+        _hooks.append((H, w, H.draw))
+        H.draw = w
+
+def _hook_header():
+    global _orig_xform, _base_xform, _hooked_cls
+    H = bpy.types.VIEW3D_HT_header
+    _hooked_cls = H
+    _orig_xform = H.draw_xform_template
+    if _base_xform is None:
+        _base_xform = _orig_xform
+    H.draw_xform_template = staticmethod(_xform_with_controls)
+    _hook_draw(H)
+
+def _check_hooks():
+    """Hook the header again if another add-on took its draw over after us."""
+    global _unhooked, _rehooks
+    if _orig_xform is None or _rehooks >= MAX_REHOOKS:
+        return
+    H = bpy.types.VIEW3D_HT_header
+    if H is not _hooked_cls or not getattr(H.draw_xform_template, "_thundertiel", False):
+        why = "header hook was replaced"
+    elif _unhooked:
+        why = "header draw was taken over"
+    else:
+        return
+    _unhooked = False
+    _rehooks += 1
+    print("ThunderTiel: 3D Viewport %s by another add-on, hooking the media controls again (%d/%d)"
+          % (why, _rehooks, MAX_REHOOKS))
+    try:
+        if H is not _hooked_cls or not getattr(H.draw_xform_template, "_thundertiel", False):
+            _hook_header()
+        else:
+            _hook_draw(H)
+    except Exception as e:
+        print("ThunderTiel: could not hook the 3D Viewport header:", e)
+
+
 def _tick():
     """Redraw the 3D Viewport headers on news, while playing, and while the name scrolls."""
     global _changed
+    _check_hooks()
     if not _enabled:
         return 0.5
     with _lock:
@@ -639,28 +720,18 @@ classes = [WM_OT_thundertiel_yt_prev, WM_OT_thundertiel_yt_play_pause, WM_OT_thu
 
 
 def register(pin_button=None):
-    global _thread, _orig_xform, _orig_draw, _draw_owner, _pin_button
+    global _thread, _pin_button, _active, _rehooks, _unhooked
     _pin_button = pin_button
     for c in classes:
         bpy.utils.register_class(c)
     bpy.types.WindowManager.thundertiel_yt_pos = bpy.props.FloatProperty(
         name="Position", description="Song position: drag to jump to another time",
         subtype='PERCENTAGE', min=0.0, max=100.0, precision=0, get=_get_pct, set=_set_pct)
-    H = bpy.types.VIEW3D_HT_header
-    if callable(getattr(H, "draw_xform_template", None)):
-        _orig_xform = H.draw_xform_template
-        H.draw_xform_template = staticmethod(_xform_with_controls)
-        # If other add-ons already appended to the header, H.draw is Blender's
-        # wrapper and the real draw is the first entry of its _draw_funcs list.
-        funcs = getattr(H.draw, "_draw_funcs", None)
-        if funcs:
-            _draw_owner, _orig_draw = funcs, funcs[0]
-            funcs[0] = _draw_with_controls
-        else:
-            _draw_owner, _orig_draw = H, H.draw
-            H.draw = _draw_with_controls
+    _active, _rehooks, _unhooked = True, 0, False
+    if callable(getattr(bpy.types.VIEW3D_HT_header, "draw_xform_template", None)):
+        _hook_header()
     else:
-        H.append(_header_fallback)
+        bpy.types.VIEW3D_HT_header.append(_header_fallback)
     if SUPPORTED:
         _stop.clear()
         _thread = threading.Thread(target=_worker, daemon=True)
@@ -668,25 +739,35 @@ def register(pin_button=None):
         bpy.app.timers.register(_tick, first_interval=0.5, persistent=True)
 
 
+def _unhook_draw(owner, w, orig):
+    if isinstance(owner, list):
+        if w in owner:
+            owner[owner.index(w)] = orig
+            return
+    elif owner.draw is w:
+        owner.draw = orig
+        return
+    # another add-on appended after us: owner.draw is now its wrapper around ours
+    f = getattr(owner.draw, "_draw_funcs", None) if not isinstance(owner, list) else None
+    if f and w in f:
+        f[f.index(w)] = orig
+    # else: someone wraps ours; it stays but just calls through (_active is False)
+
+
 def unregister():
-    global _orig_xform, _orig_draw, _draw_owner, _pin_button
+    global _orig_xform, _base_xform, _hooked_cls, _pin_button, _active
     _pin_button = None
-    H = bpy.types.VIEW3D_HT_header
+    _active = False
     if _orig_xform is not None:
-        H.draw_xform_template = staticmethod(_orig_xform)
-        _orig_xform = None
-        if isinstance(_draw_owner, list):
-            if _draw_with_controls in _draw_owner:
-                _draw_owner[_draw_owner.index(_draw_with_controls)] = _orig_draw
-        elif getattr(H.draw, "_draw_funcs", None) and _draw_with_controls in H.draw._draw_funcs:
-            # another add-on appended after us: H.draw is now its wrapper around ours
-            f = H.draw._draw_funcs
-            f[f.index(_draw_with_controls)] = _orig_draw
-        elif H.draw is _draw_with_controls:
-            H.draw = _orig_draw
-        _orig_draw = _draw_owner = None
+        H = _hooked_cls
+        if getattr(H.draw_xform_template, "_thundertiel", False):
+            H.draw_xform_template = staticmethod(_orig_xform)
+        for owner, w, orig in reversed(_hooks):
+            _unhook_draw(owner, w, orig)
+        _hooks.clear()
+        _orig_xform = _base_xform = _hooked_cls = None
     else:
-        H.remove(_header_fallback)
+        bpy.types.VIEW3D_HT_header.remove(_header_fallback)
     if bpy.app.timers.is_registered(_tick):
         bpy.app.timers.unregister(_tick)
     _stop.set()
