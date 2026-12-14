@@ -1,7 +1,7 @@
 bl_info = {
     "name": "ThunderTiel",
     "author": "1159PM",
-    "version": (1, 0, 1),
+    "version": (1, 0, 2),
     "blender": (5, 2, 0),
     "location": "Top Bar (right side)",
     "description": "See-through 3D Viewport and Image Editor with opacity slider (Windows only)",
