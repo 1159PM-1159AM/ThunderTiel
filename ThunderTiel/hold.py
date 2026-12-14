@@ -1,25 +1,26 @@
-"""Hold-to-control: while the hold key is held down (Caps Lock by default), the
+"""Control the window behind: press the key once (Caps Lock by default) and the
 mouse goes through Blender to the window behind it, so you can click, scroll or
-type in YouTube, PureRef, etc. without leaving Blender. Let go and Blender
-takes the focus back.
+type in YouTube, PureRef, etc. without leaving Blender. Press it again and
+Blender takes the clicks and the focus back. (It used to work only while held.)
 
 How (Windows):
   - The key is caught by the F1 helper's keyboard hook (snip.py), outside
     Blender, so the press, its repeats and its release never reach any app,
     even after the focus has moved to the window behind.
-  - Press: every Blender window becomes click-through (WS_EX_TRANSPARENT; it
+  - 1st press: every Blender window becomes click-through (WS_EX_TRANSPARENT; it
     is already a layered window while ThunderTiel is on) and is kept on top
     (TOPMOST), so clicking the window behind gives it the keyboard focus
     without covering Blender. If the area under the mouse has a pinned window
     (pin.py), that window is made topmost too, right under Blender, so the
     clicks reach it even if other windows were covering it. Clicking it lifts
-    it above Blender, so Blender is put back on top every 30 ms while held.
-  - Release: Blender stops being click-through and topmost, the pinned window
+    it above Blender, so Blender is put back on top every 30 ms while on.
+  - 2nd press: Blender stops being click-through and topmost, the pinned window
     goes back to where it was in the window stack, and Blender gets the focus
     back.
 """
 
-import sys, bpy
+import sys, bpy, gpu
+from gpu_extras.batch import batch_for_shader
 
 SUPPORTED = sys.platform == "win32"
 
@@ -103,8 +104,66 @@ def holding():
     return _h["on"]
 
 
+# ---------------------------------------------------------------- yellow frame
+# While on, every 3D Viewport and Image Editor with see-through on gets a yellow frame around the whole
+# editor (header included), so it's clear that clicks go to the window behind.
+FRAME_COLOR = (1.0, 0.85, 0.0, 1.0)
+FRAME_PX = 3                       # at 100% UI scale
+FRAME_REGIONS = ('WINDOW', 'HEADER', 'TOOL_HEADER', 'TOOLS', 'UI')
+_frame = []                        # [(space class, handler, region type)]
+area_is_on = lambda area: True     # set by __init__: is see-through on in this area?
+
+
+def _draw_frame():
+    a, r = bpy.context.area, bpy.context.region
+    if a is None or r is None or not area_is_on(a):
+        return
+    t = max(1.0, FRAME_PX * bpy.context.preferences.system.ui_scale)
+    # the whole editor's outline in this region's coordinates; the region clips it
+    x0, y0 = a.x - r.x, a.y - r.y
+    x1, y1 = x0 + a.width, y0 + a.height
+    quads = ((x0, y0, x1, y0 + t), (x0, y1 - t, x1, y1), (x0, y0, x0 + t, y1), (x1 - t, y0, x1, y1))
+    pos = []
+    for qx0, qy0, qx1, qy1 in quads:
+        pos += [(qx0, qy0), (qx1, qy0), (qx1, qy1), (qx0, qy0), (qx1, qy1), (qx0, qy1)]
+    sh = gpu.shader.from_builtin('UNIFORM_COLOR')
+    gpu.state.blend_set('ALPHA')
+    sh.bind()
+    sh.uniform_float("color", FRAME_COLOR)
+    batch_for_shader(sh, 'TRIS', {"pos": pos}).draw(sh)
+    gpu.state.blend_set('NONE')
+
+
+def _redraw_editors():
+    wm = getattr(bpy.context, "window_manager", None)
+    for w in (wm.windows if wm else ()):
+        for a in w.screen.areas:
+            if a.type in {'VIEW_3D', 'IMAGE_EDITOR'}:
+                a.tag_redraw()
+
+
+def _show_frame(on):
+    while _frame:
+        cls, h, rt = _frame.pop()
+        try:
+            cls.draw_handler_remove(h, rt)
+        except Exception:
+            pass
+    if on:
+        for cls in (bpy.types.SpaceView3D, bpy.types.SpaceImageEditor):
+            for rt in FRAME_REGIONS:
+                try:
+                    _frame.append((cls, cls.draw_handler_add(_draw_frame, (), rt, 'POST_PIXEL'), rt))
+                except Exception:
+                    pass
+    try:
+        _redraw_editors()
+    except Exception:
+        pass
+
+
 def start(blender_hwnds, pinned_hwnd=0):
-    """Key pressed: make Blender click-through, lift the pinned window (if any) under it."""
+    """Toggled on: make Blender click-through, lift the pinned window (if any) under it."""
     if not SUPPORTED or _h["on"]:
         return
     wins = [h for h in blender_hwnds if h and u32.IsWindow(h)]
@@ -124,13 +183,14 @@ def start(blender_hwnds, pinned_hwnd=0):
         _click_through(h, True)
     if _h["pinned"] and not bpy.app.timers.is_registered(_keep_on_top):
         bpy.app.timers.register(_keep_on_top, first_interval=KEEP_TOP)
+    _show_frame(True)
 
 
 KEEP_TOP = 0.03
 
 
 def _keep_on_top():
-    """While held: a click on the (topmost) pinned window lifts it above Blender; put Blender back on top."""
+    """While on: a click on the (topmost) pinned window lifts it above Blender; put Blender back on top."""
     if not _h["on"] or not _h["pinned"]:
         return None
     pw = _h["pinned"]
@@ -146,10 +206,11 @@ def _keep_on_top():
 
 
 def stop():
-    """Key released: Blender takes clicks and the focus again."""
+    """Toggled off: Blender takes clicks and the focus again."""
     if not SUPPORTED or not _h["on"]:
         return
     _h["on"] = False
+    _show_frame(False)
     wins = [h for h in _h["blender"] if u32.IsWindow(h)]
     if bpy.app.timers.is_registered(_keep_on_top):
         bpy.app.timers.unregister(_keep_on_top)
@@ -199,7 +260,7 @@ def picking():
 class WM_OT_thundertiel_pick_hold_key(bpy.types.Operator):
     bl_idname = "wm.thundertiel_pick_hold_key"
     bl_label = "Pick Hold Key"
-    bl_description = ("Click, then press the key to hold for controlling the window behind Blender "
+    bl_description = ("Click, then press the key that turns controlling the window behind Blender on and off "
                       "(Esc cancels). While ThunderTiel is on and Blender is in front, this key "
                       "no longer reaches Blender")
 

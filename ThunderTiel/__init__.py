@@ -8,7 +8,7 @@ bl_info = {
     "category": "3D View"
 }
 
-import bpy, sys, gpu
+import bpy, sys, os, json, gpu
 from . import updater, preview, youtube, snip, pin, hold
 import numpy as np  # bundled with Blender
 from gpu_extras.batch import batch_for_shader
@@ -645,11 +645,14 @@ def pin_under_cursor():
 
 
 def _on_hold(on):
-    """Hold-to-control key pressed / released (see hold.py)."""
+    """Control-behind key toggled on / off (see hold.py)."""
+    was = hold.holding()
     if not on:
         hold.stop()
     elif _state["excluded"]:
         hold.start(list(_state["excluded"]), pin_under_cursor())
+    if hold.holding() != was:   # flash the bird: "ThunderTiel See : On/Off"
+        preview.show(bpy.context, hold.holding(), label="ThunderTiel See")
 
 
 def tag_redraw_all(wm):
@@ -719,6 +722,57 @@ def set_enabled(on):
 def _redraw_on_change(props, context):
     tag_redraw_all(context.window_manager)
 
+
+# Opacity and its lock live on the window manager, which every opened file resets
+# (back to 60 %). Keep them in a small file in Blender's user config folder instead,
+# so they stay the same across files and Blender restarts.
+REMEMBERED = ("opacity", "slider_locked")
+_restoring = False
+
+def _settings_path():
+    return os.path.join(bpy.utils.user_resource('CONFIG', path="thundertiel", create=True), "settings.json")
+
+def _save_settings(props, context=None):
+    if _restoring:
+        return
+    try:
+        with open(_settings_path(), "w", encoding="utf-8") as f:
+            json.dump({k: getattr(props, k) for k in REMEMBERED}, f)
+    except Exception as e:
+        print("ThunderTiel: could not save settings:", e)
+
+def _restore_settings():
+    global _restoring
+    try:
+        p = bpy.context.window_manager.thundertiel_props
+    except Exception:   # window manager not ready yet (Blender still starting)
+        p = None
+    if p is None:
+        return
+    try:
+        with open(_settings_path(), encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return
+    _restoring = True
+    try:
+        for k in REMEMBERED:
+            if k in data:
+                try:
+                    setattr(p, k, data[k])
+                except Exception:
+                    pass
+    finally:
+        _restoring = False
+
+@bpy.app.handlers.persistent
+def _restore_on_load(*_):
+    _restore_settings()
+
+def _on_opacity(props, context):
+    _redraw_on_change(props, context)
+    _save_settings(props)
+
 def _apply_see_through(props, context):
     set_enabled(props.see_through)
 
@@ -730,9 +784,10 @@ class ThunderTielProps(bpy.types.PropertyGroup):
         name="See-through Viewport", default=False, update=_apply_see_through)
     opacity: bpy.props.IntProperty(
         name="Viewport Opacity", description="How solid the 3D Viewport looks; lower shows more of the screen behind Blender",
-        subtype='PERCENTAGE', default=60, min=0, max=100, update=_redraw_on_change)
+        subtype='PERCENTAGE', default=60, min=0, max=100, update=_on_opacity)
     slider_locked: bpy.props.BoolProperty(
-        name="Lock Opacity", description="Lock the opacity slider so it can't be changed by accident", default=False)
+        name="Lock Opacity", description="Lock the opacity slider so it can't be changed by accident", default=False,
+        update=_save_settings)
     expanded: bpy.props.BoolProperty(name="Show ThunderTiel Controls", description="Show or hide the ThunderTiel controls", default=False)
     keep_models: bpy.props.BoolProperty(
         name="Keep Models Opaque",
@@ -879,7 +934,7 @@ class ThunderTielPreferences(bpy.types.AddonPreferences):
             return split.row(align=True)
 
         line("Media Controls").prop(self, "show_youtube", text="Show in 3D Viewport Header")
-        row = line("Hold to Control Window Behind")
+        row = line("Toggle Control of Window Behind")
         row.operator(hold.WM_OT_thundertiel_pick_hold_key.bl_idname,
                      text="Press a key... (Esc cancels)" if hold.picking() else hold.key_name(self.hold_vk),
                      icon='EVENT_ESC' if hold.picking() else 'KEYINGSET', depress=hold.picking())
@@ -961,6 +1016,7 @@ def register():
     preview.register()
     pin.register()
     youtube.register(pin_button=_draw_pin_button)
+    hold.area_is_on = lambda a: a.as_pointer() not in _state["areas_off"]
     addon = bpy.context.preferences.addons.get(__package__)
     if addon and addon.preferences:
         youtube.set_enabled(addon.preferences.show_youtube)
@@ -974,8 +1030,15 @@ def register():
     add_shortcuts()
     if _forget_areas not in bpy.app.handlers.load_post:
         bpy.app.handlers.load_post.append(_forget_areas)
+    if _restore_on_load not in bpy.app.handlers.load_post:
+        bpy.app.handlers.load_post.append(_restore_on_load)
+    # register() may run before the window manager is ready; try again shortly after
+    _restore_settings()
+    bpy.app.timers.register(lambda: _restore_settings() and None, first_interval=0.1)
 
 def unregister():
+    if _restore_on_load in bpy.app.handlers.load_post:
+        bpy.app.handlers.load_post.remove(_restore_on_load)
     if _forget_areas in bpy.app.handlers.load_post:
         bpy.app.handlers.load_post.remove(_forget_areas)
     if SUPPORTED:
