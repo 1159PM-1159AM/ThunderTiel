@@ -14,6 +14,9 @@ How (Windows):
     (pin.py), that window is made topmost too, right under Blender, so the
     clicks reach it even if other windows were covering it. Clicking it lifts
     it above Blender, so Blender is put back on top every 30 ms while on.
+    Only inside the editors with see-through on (the yellow frames): outside
+    them the mouse works in Blender as usual (checked every 30 ms; not changed
+    while a mouse button is held, so a drag isn't cut in two).
     If the clicked window is full screen (YouTube full screen in the browser),
     Windows hides the taskbar under it, so the taskbar is told that window
     is not full screen (until turned off).
@@ -68,6 +71,7 @@ if SUPPORTED:
         (u32.AttachThreadInput, wt.BOOL, [wt.DWORD, wt.DWORD, wt.BOOL]),
         (k32.GetCurrentThreadId, wt.DWORD, []),
         (u32.GetAsyncKeyState, ctypes.c_short, [ctypes.c_int]),
+        (u32.GetCursorPos, wt.BOOL, [ctypes.POINTER(wt.POINT)]),
         (u32.GetWindowRect, wt.BOOL, [P, ctypes.POINTER(wt.RECT)]),
         (u32.MonitorFromWindow, P, [P, wt.DWORD]),
     ]:
@@ -161,6 +165,7 @@ FRAME_PX = 3                       # at 100% UI scale
 FRAME_REGIONS = ('WINDOW', 'HEADER', 'TOOL_HEADER', 'TOOLS', 'UI')
 _frame = []                        # [(space class, handler, region type)]
 area_is_on = lambda area: True     # set by __init__: is see-through on in this area?
+zones = lambda: []                 # set by __init__: screen rects (l, t, r, b) of those editors
 
 
 def _draw_frame():
@@ -229,7 +234,10 @@ def start(blender_hwnds, pinned_hwnd=0):
         u32.SetWindowPos(pinned_hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_FLAGS)
     for h in wins:
         u32.SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_FLAGS)   # stays above the pinned / clicked window
-        _click_through(h, True)
+    _h["through"] = None
+    _follow_mouse()
+    if not bpy.app.timers.is_registered(_follow_mouse):
+        bpy.app.timers.register(_follow_mouse, first_interval=FOLLOW)
     if _h["pinned"] and not bpy.app.timers.is_registered(_keep_on_top):
         bpy.app.timers.register(_keep_on_top, first_interval=KEEP_TOP)
     if not bpy.app.timers.is_registered(_keep_taskbar):
@@ -238,6 +246,28 @@ def start(blender_hwnds, pinned_hwnd=0):
 
 
 KEEP_TOP = 0.03
+FOLLOW = 0.03
+
+
+def _follow_mouse():
+    """While on: click-through only while the mouse is inside a yellow frame."""
+    if not _h["on"]:
+        return None
+    try:
+        if any(u32.GetAsyncKeyState(vk) & 0x8000 for vk in (0x01, 0x02, 0x04)):
+            return FOLLOW                # a button is held: don't switch in the middle of a drag
+        pt = wt.POINT()
+        if not u32.GetCursorPos(ctypes.byref(pt)):
+            return FOLLOW
+        inside = any(l <= pt.x < r and t <= pt.y < b for l, t, r, b in zones())
+        if inside != _h.get("through"):
+            _h["through"] = inside
+            for h in _h["blender"]:
+                if u32.IsWindow(h):
+                    _click_through(h, inside)
+    except Exception as e:
+        print("ThunderTiel: mouse zone check failed:", e)
+    return FOLLOW
 KEEP_TASKBAR = 0.3
 _not_full = set()                  # windows told "not full screen" while on
 
@@ -284,8 +314,9 @@ def stop():
     wins = [h for h in _h["blender"] if u32.IsWindow(h)]
     if bpy.app.timers.is_registered(_keep_on_top):
         bpy.app.timers.unregister(_keep_on_top)
-    if bpy.app.timers.is_registered(_keep_taskbar):
-        bpy.app.timers.unregister(_keep_taskbar)
+    for t in (_keep_taskbar, _follow_mouse):
+        if bpy.app.timers.is_registered(t):
+            bpy.app.timers.unregister(t)
     while _not_full:                    # full-screen windows hide the taskbar again as usual
         w = _not_full.pop()
         if u32.IsWindow(w):

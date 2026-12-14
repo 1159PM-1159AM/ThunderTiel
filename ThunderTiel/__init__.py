@@ -644,6 +644,22 @@ def pin_under_cursor():
     return 0
 
 
+def see_zones():
+    """Screen rects (l, t, r, b) of the 3D Viewports / Image Editors with see-through on
+    (the yellow frames): the only places where clicks go through Blender (hold.py)."""
+    out = []
+    for win in bpy.context.window_manager.windows:
+        whwnd = _state["win_hwnds"].get(win.as_pointer())
+        if not whwnd:
+            continue
+        cx, cy, ch = window_client_info(whwnd)
+        for a in win.screen.areas:
+            if a.type in AREA_TYPES and a.as_pointer() not in _state["areas_off"]:
+                l, t = cx + a.x, cy + ch - (a.y + a.height)
+                out.append((l, t, l + a.width, t + a.height))
+    return out
+
+
 def _on_hold(on):
     """Control-behind key toggled on / off (see hold.py)."""
     was = hold.holding()
@@ -1017,6 +1033,7 @@ def register():
     pin.register()
     youtube.register(pin_button=_draw_pin_button)
     hold.area_is_on = lambda a: a.as_pointer() not in _state["areas_off"]
+    hold.zones = see_zones
     addon = bpy.context.preferences.addons.get(__package__)
     if addon and addon.preferences:
         youtube.set_enabled(addon.preferences.show_youtube)
