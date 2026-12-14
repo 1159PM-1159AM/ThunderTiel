@@ -14,6 +14,12 @@ How (Windows):
     (pin.py), that window is made topmost too, right under Blender, so the
     clicks reach it even if other windows were covering it. Clicking it lifts
     it above Blender, so Blender is put back on top every 30 ms while on.
+    Only inside the editors with see-through on (the yellow frames): outside
+    them the mouse works in Blender as usual (checked every 30 ms; not changed
+    while a mouse button is held, so a drag isn't cut in two).
+    If the clicked window is full screen (YouTube full screen in the browser),
+    Windows hides the taskbar under it, so the taskbar is told that window
+    is not full screen (until turned off).
   - 2nd press: Blender stops being click-through and topmost, the pinned window
     goes back to where it was in the window stack, and Blender gets the focus
     back.
@@ -65,6 +71,9 @@ if SUPPORTED:
         (u32.AttachThreadInput, wt.BOOL, [wt.DWORD, wt.DWORD, wt.BOOL]),
         (k32.GetCurrentThreadId, wt.DWORD, []),
         (u32.GetAsyncKeyState, ctypes.c_short, [ctypes.c_int]),
+        (u32.GetCursorPos, wt.BOOL, [ctypes.POINTER(wt.POINT)]),
+        (u32.GetWindowRect, wt.BOOL, [P, ctypes.POINTER(wt.RECT)]),
+        (u32.MonitorFromWindow, P, [P, wt.DWORD]),
     ]:
         fn.restype, fn.argtypes = res, args
 
@@ -84,6 +93,50 @@ if SUPPORTED:
         else:
             st &= ~WS_EX_TRANSPARENT
         u32.SetWindowLongW(h, GWL_EXSTYLE, st)
+
+    class _MONITORINFO(ctypes.Structure):
+        _fields_ = [("cbSize", wt.DWORD), ("rcMonitor", wt.RECT), ("rcWork", wt.RECT), ("dwFlags", wt.DWORD)]
+
+    u32.GetMonitorInfoW.restype, u32.GetMonitorInfoW.argtypes = wt.BOOL, [P, ctypes.POINTER(_MONITORINFO)]
+
+    def _covers_monitor(h):
+        """True if window h fills its whole monitor (full-screen video, game...)."""
+        r, mi = wt.RECT(), _MONITORINFO()
+        mi.cbSize = ctypes.sizeof(mi)
+        mon = u32.MonitorFromWindow(h, 2)   # MONITOR_DEFAULTTONEAREST
+        if not (mon and u32.GetWindowRect(h, ctypes.byref(r)) and u32.GetMonitorInfoW(mon, ctypes.byref(mi))):
+            return False
+        m = mi.rcMonitor
+        return r.left <= m.left and r.top <= m.top and r.right >= m.right and r.bottom >= m.bottom
+
+    u32.SetPropW.restype, u32.SetPropW.argtypes = wt.BOOL, [P, wt.LPCWSTR, P]
+    u32.RemovePropW.restype, u32.RemovePropW.argtypes = P, [P, wt.LPCWSTR]
+    NON_RUDE = "NonRudeHWND"   # the taskbar doesn't hide for a window with this property
+
+    def _taskbar_not_fullscreen(h):
+        """Tell the taskbar that window h is not full screen, so it stays visible.
+        ITaskbarList2::MarkFullscreenWindow(h, FALSE) undoes the browser's own mark;
+        the NonRudeHWND property stops the taskbar's "fills the monitor" guess."""
+        u32.SetPropW(h, NON_RUDE, P(1))
+        ole = ctypes.windll.ole32
+        hr = ole.CoInitializeEx(None, 2)   # COINIT_APARTMENTTHREADED; fine if COM is already set up
+        try:
+            clsid, iid = (ctypes.c_byte * 16)(), (ctypes.c_byte * 16)()
+            ole.CLSIDFromString("{56FDF344-FD6D-11d0-958A-006097C9A090}", clsid)   # CLSID_TaskbarList
+            ole.CLSIDFromString("{602D4995-B13A-429b-A66E-1935E44F4317}", iid)     # IID_ITaskbarList2
+            tb = P()
+            if ole.CoCreateInstance(clsid, None, 1, iid, ctypes.byref(tb)) != 0 or not tb:
+                return
+            vt = ctypes.cast(ctypes.cast(tb, ctypes.POINTER(P))[0], ctypes.POINTER(P))
+            f = lambda i, *a: ctypes.WINFUNCTYPE(ctypes.c_long, P, *a)(vt[i])
+            try:
+                if f(3)(tb) == 0:                                   # HrInit
+                    f(8, P, wt.BOOL)(tb, h, False)                   # MarkFullscreenWindow
+            finally:
+                f(2)(tb)                                             # Release
+        finally:
+            if hr in (0, 1):
+                ole.CoUninitialize()
 
     def _focus(h):
         """Give the keyboard focus back to Blender (Windows only lets the app in front
@@ -112,6 +165,7 @@ FRAME_PX = 3                       # at 100% UI scale
 FRAME_REGIONS = ('WINDOW', 'HEADER', 'TOOL_HEADER', 'TOOLS', 'UI')
 _frame = []                        # [(space class, handler, region type)]
 area_is_on = lambda area: True     # set by __init__: is see-through on in this area?
+zones = lambda: []                 # set by __init__: screen rects (l, t, r, b) of those editors
 
 
 def _draw_frame():
@@ -180,13 +234,59 @@ def start(blender_hwnds, pinned_hwnd=0):
         u32.SetWindowPos(pinned_hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_FLAGS)
     for h in wins:
         u32.SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_FLAGS)   # stays above the pinned / clicked window
-        _click_through(h, True)
+    _h["through"] = None
+    _follow_mouse()
+    if not bpy.app.timers.is_registered(_follow_mouse):
+        bpy.app.timers.register(_follow_mouse, first_interval=FOLLOW)
     if _h["pinned"] and not bpy.app.timers.is_registered(_keep_on_top):
         bpy.app.timers.register(_keep_on_top, first_interval=KEEP_TOP)
+    if not bpy.app.timers.is_registered(_keep_taskbar):
+        bpy.app.timers.register(_keep_taskbar, first_interval=KEEP_TASKBAR)
     _show_frame(True)
 
 
 KEEP_TOP = 0.03
+FOLLOW = 0.03
+
+
+def _follow_mouse():
+    """While on: click-through only while the mouse is inside a yellow frame."""
+    if not _h["on"]:
+        return None
+    try:
+        if any(u32.GetAsyncKeyState(vk) & 0x8000 for vk in (0x01, 0x02, 0x04)):
+            return FOLLOW                # a button is held: don't switch in the middle of a drag
+        pt = wt.POINT()
+        if not u32.GetCursorPos(ctypes.byref(pt)):
+            return FOLLOW
+        inside = any(l <= pt.x < r and t <= pt.y < b for l, t, r, b in zones())
+        if inside != _h.get("through"):
+            _h["through"] = inside
+            for h in _h["blender"]:
+                if u32.IsWindow(h):
+                    _click_through(h, inside)
+    except Exception as e:
+        print("ThunderTiel: mouse zone check failed:", e)
+    return FOLLOW
+KEEP_TASKBAR = 0.3
+_not_full = set()                  # windows told "not full screen" while on
+
+
+def _keep_taskbar():
+    """A click through Blender gives the focus to the window behind. If that is a
+    full-screen window (YouTube full screen in the browser), Windows hides the
+    taskbar under it, although Blender covers the window. Tell the taskbar once
+    that this window is not full screen. Undone when turned off."""
+    if not _h["on"]:
+        return None
+    try:
+        fg = u32.GetForegroundWindow()
+        if fg and fg not in _h["blender"] and fg not in _not_full and _covers_monitor(fg):
+            _not_full.add(fg)
+            _taskbar_not_fullscreen(fg)
+    except Exception as e:
+        print("ThunderTiel: could not keep the taskbar:", e)
+    return KEEP_TASKBAR
 
 
 def _keep_on_top():
@@ -214,6 +314,13 @@ def stop():
     wins = [h for h in _h["blender"] if u32.IsWindow(h)]
     if bpy.app.timers.is_registered(_keep_on_top):
         bpy.app.timers.unregister(_keep_on_top)
+    for t in (_keep_taskbar, _follow_mouse):
+        if bpy.app.timers.is_registered(t):
+            bpy.app.timers.unregister(t)
+    while _not_full:                    # full-screen windows hide the taskbar again as usual
+        w = _not_full.pop()
+        if u32.IsWindow(w):
+            u32.RemovePropW(w, NON_RUDE)
     pw = _h["pinned"]
     if pw and u32.IsWindow(pw) and not _h["pin_was_top"]:
         u32.SetWindowPos(pw, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_FLAGS)   # before Blender, so Blender ends up above it
