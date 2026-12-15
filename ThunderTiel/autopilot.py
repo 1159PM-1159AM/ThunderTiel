@@ -108,7 +108,7 @@ def _targets(win):
     return items, (lo + hi) / 2, max((hi - lo).length, 1.0)
 
 
-EDIT_LOOK_CHANCE = 0.3          # pretend to Tab into Edit Mode on the model being looked at
+EDIT_LOOK_CHANCE = 0.6          # pretend to Tab into Edit Mode on the model being looked at
 RIGHT_CLICK_CHANCE = 0.8        # fake right-click after looking around a model
 RIGHT_CLICK_LOOK_CHANCE = 0.2   # ...and between orbit drags
 ZOOM_STEP = 1.2
@@ -344,12 +344,16 @@ def _fake_edit(st, obj, focus):
         return
     try:
         yield from _pause(st, 0.3, 0.8)
-        for _ in range(random.randint(2, 5)):
+        fakeedit.select_random()   # Edit Mode opens with something already selected
+        for _ in range(random.randint(4, 9)):
             r = random.random()
-            if r < 0.45:
+            if r < 0.1:
+                fakeedit.select_random(everything=True)   # "A": select all
+                yield from _pause(st, 0.6, 1.4)
+                fakeedit.deselect()                       # "Alt+A"
+            elif r < 0.5:
                 yield from _glide(st, st["cur"][0] + random.uniform(-150, 150), st["cur"][1] + random.uniform(-100, 100), 0.2, 0.5)
-                fakeedit.select_random()   # "click" a few vertices
-                st["area"].tag_redraw()
+                fakeedit.select_random()   # "click" some vertices
             elif r < 0.8:
                 yield from _random_drag(st)
             else:
