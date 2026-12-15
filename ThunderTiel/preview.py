@@ -81,7 +81,9 @@ def _draw():
     f = 0
     blf.size(f, TEXT_SIZE * s)
     tw = blf.dimensions(f, text)[0]
-    blf.position(f, x + w * TEXT_CENTER - tw / 2, y - TEXT_GAP * s - TEXT_SIZE * s * 0.8, 0)
+    tx = x + w * TEXT_CENTER - tw / 2
+    tx = max(MARGIN * s, min(tx, r.width - MARGIN * s - tw))   # long labels: keep inside the editor
+    blf.position(f, tx, y - TEXT_GAP * s - TEXT_SIZE * s * 0.8, 0)
     v = 1.0 if _shown["on"] else 0.75
     blf.color(f, v, v, v, alpha)
     blf.enable(f, blf.SHADOW)
