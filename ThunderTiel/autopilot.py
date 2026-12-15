@@ -6,7 +6,9 @@ drags around it in every direction (middle mouse), nudges, scrolls out, with
 short pauses in between and the small wobble of a real hand. Now and then it
 jumps to a numpad view (Top / Front / Back / Right / Left), scrolls the
 Outliner (Scene Collection) up and down with the wheel, or "right-clicks" the
-model: the menu is only a picture (fakemenu.py) and can't be clicked.
+model: the menu is only a picture (fakemenu.py) and can't be clicked. It also
+pretends to Tab into Edit Mode: the mesh's wires and dots are drawn over it
+(fakeedit.py) while the object stays in Object Mode.
 
 Only the view (each viewport's own angle, zoom and centre) is changed. Objects
 are only read (their position and size); no object, mesh, material, scene or
@@ -22,7 +24,7 @@ import math, random, sys, time
 import bpy
 from bpy_extras import view3d_utils
 from mathutils import Euler, Quaternion, Vector
-from . import fakemenu, preview
+from . import fakemenu, fakeedit, preview
 
 TICK = 1 / 30               # seconds between view updates
 TEMPOS = ((1.0, 1), (1.8, 1), (2.4, 0.5))   # (speed, weight): calm, brisk, very brisk; picked for each model looked at
@@ -96,7 +98,7 @@ def _targets(win):
         vl = win.view_layer
         for obj in vl.objects:
             if obj.type in DETAIL_TYPES and obj.visible_get(view_layer=vl):
-                items.append(_bounds(obj))
+                items.append(_bounds(obj) + (obj,))
     except Exception:
         pass
     if not items:
@@ -106,6 +108,7 @@ def _targets(win):
     return items, (lo + hi) / 2, max((hi - lo).length, 1.0)
 
 
+EDIT_LOOK_CHANCE = 0.3          # pretend to Tab into Edit Mode on the model being looked at
 RIGHT_CLICK_CHANCE = 0.8        # fake right-click after looking around a model
 RIGHT_CLICK_LOOK_CHANCE = 0.2   # ...and between orbit drags
 ZOOM_STEP = 1.2
@@ -335,6 +338,28 @@ def _right_click(st, focus):
     yield from _pause(st, 0.3, 1.0)
 
 
+def _fake_edit(st, obj, focus):
+    """Look like Edit Mode on obj for a while: wires and dots drawn over it, some 'selected'."""
+    if not fakeedit.show(st["area"], obj):
+        return
+    try:
+        yield from _pause(st, 0.3, 0.8)
+        for _ in range(random.randint(2, 5)):
+            r = random.random()
+            if r < 0.45:
+                yield from _glide(st, st["cur"][0] + random.uniform(-150, 150), st["cur"][1] + random.uniform(-100, 100), 0.2, 0.5)
+                fakeedit.select_random()   # "click" a few vertices
+                st["area"].tag_redraw()
+            elif r < 0.8:
+                yield from _random_drag(st)
+            else:
+                yield from _zoom(st, random.choice((-2, -1, 1, 2, 3)), focus)
+            yield from _idle(st, 0.3, 1.2)
+    finally:
+        fakeedit.hide()   # "Tab" back to Object Mode
+    yield from _pause(st, 0.2, 0.6)
+
+
 def _inspect(st, win):
     """Endless inspection: pick something, go to it, zoom in, look around, zoom out, repeat."""
     while True:
@@ -343,11 +368,11 @@ def _inspect(st, win):
         items, centre, size = _targets(win)
         r3d = st["r3d"]
         if items and random.random() < 0.75:
-            c, s, lo, hi = random.choice(items)
+            c, s, lo, hi, obj = random.choice(items)
             spot = Vector(random.uniform(a, b) for a, b in zip(lo, hi))
             focus, want = c.lerp(spot, random.uniform(0.2, 0.7)), s * random.uniform(0.5, 1.4)
         else:
-            focus, want = centre, size * random.uniform(0.9, 1.3)
+            focus, want, obj = centre, size * random.uniform(0.9, 1.3), None
         yield from _idle(st, 0.3, 1.2)
         if random.random() < 0.25:
             yield from _snap(st, random.choice(list(AXIS_VIEWS.values())).to_quaternion())
@@ -363,6 +388,9 @@ def _inspect(st, win):
         for part in _split(notches, random.randint(1, 3)):
             yield from _zoom(st, part, focus)
             yield from _idle(st, 0.2, 0.8)
+        # sometimes "Tab" into Edit Mode (drawn only) and look around there
+        if st.get("lead") and fakeedit.can_show(obj) and random.random() < EDIT_LOOK_CHANCE:
+            yield from _fake_edit(st, obj, focus)
         # look around the detail
         for _ in range(random.randint(2, 5)):
             yield from _random_drag(st)
@@ -472,6 +500,7 @@ def _restore_views():
     _state["outliner"].clear()
     fakemenu.hide()
     fakemenu.cursor_hide()
+    fakeedit.hide()
 
 
 def set_running(on):
@@ -501,6 +530,7 @@ def _forget_on_load(*_):
     _state["outliner"].clear()
     fakemenu.hide()
     fakemenu.cursor_hide()
+    fakeedit.hide()
 
 
 class WM_OT_thundertiel_autopilot(bpy.types.Operator):
@@ -533,6 +563,7 @@ classes = (WM_OT_thundertiel_autopilot,)
 
 def register():
     fakemenu.register()
+    fakeedit.register()
     if _forget_on_load not in bpy.app.handlers.load_post:
         bpy.app.handlers.load_post.append(_forget_on_load)
 
@@ -542,3 +573,4 @@ def unregister():
     if _forget_on_load in bpy.app.handlers.load_post:
         bpy.app.handlers.load_post.remove(_forget_on_load)
     fakemenu.unregister()
+    fakeedit.unregister()
