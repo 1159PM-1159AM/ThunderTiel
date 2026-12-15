@@ -105,6 +105,8 @@ def _targets(win):
     return items, (lo + hi) / 2, max((hi - lo).length, 1.0)
 
 
+RIGHT_CLICK_CHANCE = 0.8        # fake right-click after looking around a model
+RIGHT_CLICK_LOOK_CHANCE = 0.2   # ...and between orbit drags
 ZOOM_STEP = 1.2   # one mouse-wheel notch, like Blender's own scroll zoom
 
 
@@ -305,11 +307,13 @@ def _inspect(st, win):
             elif r < 0.55:
                 yield from _zoom(st, random.choice((-3, -2, -1, 1, 2, 3)), focus)
                 yield from _pause(st, 0.2, 0.8)
+            if st.get("lead") and random.random() < RIGHT_CLICK_LOOK_CHANCE:
+                yield from _right_click(st, focus)
         # glance at the Scene Collection, or right-click the model (only one viewport does these)
         if st.get("lead"):
             if random.random() < 0.35:
                 yield from _outliner_glance(st, win)
-            if random.random() < 0.3:
+            if random.random() < RIGHT_CLICK_CHANCE:
                 yield from _right_click(st, focus)
         # scroll back out and turn a bit more
         yield from _zoom(st, -random.randint(3, 8))
