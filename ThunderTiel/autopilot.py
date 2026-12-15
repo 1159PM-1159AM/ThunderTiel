@@ -108,7 +108,7 @@ def _targets(win):
     return items, (lo + hi) / 2, max((hi - lo).length, 1.0)
 
 
-EDIT_LOOK_CHANCE = 0.6          # pretend to Tab into Edit Mode on the model being looked at
+EDIT_LOOK_CHANCE = 0.85         # pretend to Tab into Edit Mode on the model being looked at
 RIGHT_CLICK_CHANCE = 0.8        # fake right-click after looking around a model
 RIGHT_CLICK_LOOK_CHANCE = 0.2   # ...and between orbit drags
 ZOOM_STEP = 1.2
