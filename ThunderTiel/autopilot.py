@@ -107,7 +107,9 @@ def _targets(win):
 
 RIGHT_CLICK_CHANCE = 0.8        # fake right-click after looking around a model
 RIGHT_CLICK_LOOK_CHANCE = 0.2   # ...and between orbit drags
-ZOOM_STEP = 1.2   # one mouse-wheel notch, like Blender's own scroll zoom
+ZOOM_STEP = 1.2
+PX_PER_DEG = 3.0   # fake cursor travel per degree of orbit (like a middle-mouse drag)
+EDGE = 30          # keep the fake cursor this many pixels inside the viewport   # one mouse-wheel notch, like Blender's own scroll zoom
 
 
 def _bell(u):
@@ -129,6 +131,53 @@ def _turn(r3d, yaw, pitch):
 # Each move below is a generator: it changes the view a little, then yields
 # until the next tick. st["r3d"] / st["dt"] are set before every step.
 
+def _clamp_cur(st, x, y):
+    r = st["region"]
+    st["cur"] = [max(EDGE, min(r.width - EDGE, x)), max(EDGE, min(r.height - EDGE, y))]
+
+
+def _glide(st, tx, ty, lo=0.25, hi=0.7):
+    """Move the fake cursor to (tx, ty) along a slight curve, like a hand."""
+    x0, y0 = st["cur"]
+    dx, dy = tx - x0, ty - y0
+    arc, t, dur = random.uniform(-0.15, 0.15), 0.0, random.uniform(lo, hi) * min(1.0, 0.4 + math.hypot(dx, dy) / 500)
+    while t < dur:
+        t += st["dt"]
+        u = _bell(t / dur)
+        bend = arc * math.sin(math.pi * min(t / dur, 1.0))
+        _clamp_cur(st, x0 + dx * u - dy * bend, y0 + dy * u + dx * bend)
+        yield
+
+
+def _glide_to(st, world):
+    """Move the fake cursor onto a 3D point (if it is on screen)."""
+    p = view3d_utils.location_3d_to_region_2d(st["region"], st["r3d"], world)
+    if p is not None:
+        yield from _glide(st, p.x + random.uniform(-15, 15), p.y + random.uniform(-15, 15))
+
+
+def _room(st, dx, dy):
+    """Before a drag of (dx, dy) pixels: if it would run off the viewport, first move the hand back."""
+    r, (x, y) = st["region"], st["cur"]
+    tx = x if EDGE <= x + dx <= r.width - EDGE else r.width / 2 - dx / 2 + random.uniform(-40, 40)
+    ty = y if EDGE <= y + dy <= r.height - EDGE else r.height / 2 - dy / 2 + random.uniform(-40, 40)
+    if (tx, ty) != (x, y):
+        yield from _glide(st, tx, ty)
+        yield from _pause(st, 0.05, 0.2)
+
+
+def _idle(st, lo, hi):
+    """A pause where the hand sometimes wanders a little."""
+    dur = random.uniform(lo, hi)
+    if st.get("lead") and not st.get("cur_hidden") and random.random() < 0.6:
+        x, y = st["cur"]
+        t0 = time.perf_counter()
+        yield from _glide(st, x + random.uniform(-120, 120), y + random.uniform(-90, 90), 0.3, min(0.9, dur))
+        dur -= time.perf_counter() - t0
+    if dur > 0:
+        yield from _pause(st, dur, dur)
+
+
 def _pause(st, lo, hi):
     t, dur = 0.0, random.uniform(lo, hi)
     while t < dur:
@@ -147,7 +196,9 @@ def _orbit(st, dx, dy, dur):
         w = wob * math.sin(2 * math.pi * freq * t + ph) * math.sin(math.pi * min(t / dur, 1))
         step, wstep = f - done, w - wob_done
         done, wob_done = f, w
-        _turn(st["r3d"], math.radians(dx * step + perp.x * wstep), math.radians(dy * step + perp.y * wstep))
+        ddx, ddy = dx * step + perp.x * wstep, dy * step + perp.y * wstep
+        _turn(st["r3d"], math.radians(ddx), math.radians(ddy))
+        _clamp_cur(st, st["cur"][0] + ddx * PX_PER_DEG, st["cur"][1] - ddy * PX_PER_DEG)
         yield
 
 
@@ -157,11 +208,16 @@ def _pan(st, world_delta, dur):
     rot = r3d.view_rotation
     right, up = rot @ Vector((1, 0, 0)), rot @ Vector((0, 1, 0))
     move = right * world_delta.dot(right) + up * world_delta.dot(up)
+    px = st["region"].height / max(r3d.view_distance, 1e-4) * 0.9   # rough pixels per unit at the focus
+    sx, sy = -world_delta.dot(right) * px, -world_delta.dot(up) * px   # the hand drags the picture along
+    sx, sy = max(-400, min(400, sx)), max(-300, min(300, sy))
+    yield from _room(st, sx, sy)
     t, done = 0.0, 0.0
     while t < dur:
         t += st["dt"]
         f = _bell(t / dur)
         st["r3d"].view_location = st["r3d"].view_location + move * (f - done)
+        _clamp_cur(st, st["cur"][0] + sx * (f - done), st["cur"][1] + sy * (f - done))
         done = f
         yield
 
@@ -207,7 +263,8 @@ def _random_drag(st):
     tilt = _tilt(st["r3d"].view_rotation)
     if tilt + dy > 150 or tilt + dy < 5:
         dy = -dy   # turn back instead of rolling over the top or far underneath
-    return _orbit(st, dx, dy, random.uniform(0.35, 1.5) * (0.6 + a / 110))
+    yield from _room(st, dx * PX_PER_DEG, -dy * PX_PER_DEG)
+    yield from _orbit(st, dx, dy, random.uniform(0.35, 1.5) * (0.6 + a / 110))
 
 
 def _outliners(win):
@@ -237,6 +294,9 @@ def _outliner_glance(st, win):
         return
     area, region = random.choice(areas)
     key = area.as_pointer()
+    # the hand leaves the viewport toward the Outliner
+    yield from _glide(st, st["region"].width + 50, st["cur"][1] + random.uniform(-80, 80), 0.3, 0.6)
+    st["cur_hidden"] = True
     for _ in range(random.randint(1, 3)):
         for _ in range(random.randint(1, 5)):
             _wheel(win, area, region, True)
@@ -250,7 +310,10 @@ def _outliner_glance(st, win):
     while _state["outliner"].get(key, 0) > 0:   # back to where the list was
         _wheel(win, area, region, False)
         yield from _pause(st, 0.04, 0.12)
-    yield from _pause(st, 0.3, 0.8)
+    yield from _pause(st, 0.2, 0.5)
+    st["cur_hidden"] = False   # the hand comes back into the viewport
+    r = st["region"]
+    yield from _glide(st, r.width * random.uniform(0.4, 0.7), r.height * random.uniform(0.3, 0.7), 0.3, 0.7)
 
 
 def _right_click(st, focus):
@@ -259,15 +322,17 @@ def _right_click(st, focus):
     region = next((r for r in area.regions if r.type == 'WINDOW'), None) if area else None
     if region is None:
         return
-    p = view3d_utils.location_3d_to_region_2d(region, st["r3d"], focus)
-    if p is None or not (0 <= p.x < region.width and 0 <= p.y < region.height):
-        p = Vector((region.width * random.uniform(0.35, 0.65), region.height * random.uniform(0.35, 0.65)))
-    dur = fakemenu.show(area, p.x, p.y)
+    yield from _glide_to(st, focus)   # move onto the model, then "right-click"
+    yield from _pause(st, 0.1, 0.3)
+    st["cur_hidden"] = True           # the menu draws its own cursor
+    dur = fakemenu.show(area, *st["cur"])
     t = 0.0
     while t < dur:
         yield
         t += st["dt"]
     fakemenu.hide()
+    _clamp_cur(st, *fakemenu.menu_cursor())
+    st["cur_hidden"] = False
     yield from _pause(st, 0.3, 1.0)
 
 
@@ -282,31 +347,33 @@ def _inspect(st, win):
             focus, want = c.lerp(spot, random.uniform(0.2, 0.7)), s * random.uniform(0.5, 1.4)
         else:
             focus, want = centre, size * random.uniform(0.9, 1.3)
-        yield from _pause(st, 0.3, 1.2)
+        yield from _idle(st, 0.3, 1.2)
         if random.random() < 0.25:
             yield from _snap(st, random.choice(list(AXIS_VIEWS.values())).to_quaternion())
-            yield from _pause(st, 0.4, 1.2)
+            yield from _idle(st, 0.4, 1.2)
         # slide the thing to the middle of the screen (a hand is never exact)
         miss = Vector(random.gauss(0, 0.05) for _ in range(3)) * st["r3d"].view_distance
         yield from _pan(st, focus + miss - st["r3d"].view_location, random.uniform(0.5, 1.1))
-        yield from _pause(st, 0.15, 0.6)
+        yield from _idle(st, 0.15, 0.6)
         # scroll in, in one to three bursts
         notches = max(-14, min(14, round(math.log(max(st["r3d"].view_distance, 1e-4) / max(want, 1e-4)) / math.log(ZOOM_STEP))))
+        if st.get("lead"):
+            yield from _glide_to(st, focus)   # Blender zooms toward the mouse
         for part in _split(notches, random.randint(1, 3)):
             yield from _zoom(st, part, focus)
-            yield from _pause(st, 0.2, 0.8)
+            yield from _idle(st, 0.2, 0.8)
         # look around the detail
         for _ in range(random.randint(2, 5)):
             yield from _random_drag(st)
-            yield from _pause(st, 0.2, 1.3)
+            yield from _idle(st, 0.2, 1.3)
             r = random.random()
             if r < 0.3:
                 nudge = (st["r3d"].view_rotation @ Vector((random.uniform(-1, 1), random.uniform(-1, 1), 0))) * st["r3d"].view_distance * 0.15
                 yield from _pan(st, nudge, random.uniform(0.3, 0.8))
-                yield from _pause(st, 0.2, 0.8)
+                yield from _idle(st, 0.2, 0.8)
             elif r < 0.55:
                 yield from _zoom(st, random.choice((-3, -2, -1, 1, 2, 3)), focus)
-                yield from _pause(st, 0.2, 0.8)
+                yield from _idle(st, 0.2, 0.8)
             if st.get("lead") and random.random() < RIGHT_CLICK_LOOK_CHANCE:
                 yield from _right_click(st, focus)
         # glance at the Scene Collection, or right-click the model (only one viewport does these)
@@ -317,10 +384,10 @@ def _inspect(st, win):
                 yield from _right_click(st, focus)
         # scroll back out and turn a bit more
         yield from _zoom(st, -random.randint(3, 8))
-        yield from _pause(st, 0.2, 0.9)
+        yield from _idle(st, 0.2, 0.9)
         for _ in range(random.randint(1, 3)):
             yield from _random_drag(st)
-            yield from _pause(st, 0.2, 1.0)
+            yield from _idle(st, 0.2, 1.0)
 
 
 def _split(n, parts):
@@ -344,7 +411,12 @@ def _tick():
             if k not in _state["saved"]:
                 _state["saved"][k] = (r3d.view_rotation.copy(), r3d.view_distance, r3d.view_location.copy())
             dt = min(now - st["last"], 0.5)   # don't jump after a long pause (e.g. a modal dialog)
-            st["last"], st["r3d"], st["area"], st["dt"], st["lead"] = now, r3d, area, dt, n == 0
+            region = next((r for r in area.regions if r.type == 'WINDOW'), None)
+            if region is None:
+                continue
+            st["last"], st["r3d"], st["area"], st["dt"], st["lead"], st["region"] = now, r3d, area, dt, n == 0, region
+            if "cur" not in st:
+                st["cur"] = [region.width * 0.55, region.height * 0.45]
             if "gen" not in st:
                 st["gen"] = _inspect(st, win)
             try:
@@ -352,7 +424,13 @@ def _tick():
             except Exception as e:
                 st.pop("gen", None)   # start a fresh sequence next tick
                 print("ThunderTiel Auto Pilot:", e)
-            st["r3d"] = st["area"] = None   # don't keep the viewport between ticks
+            if n == 0:
+                if st.get("cur_hidden"):
+                    fakemenu.cursor_hide()
+                else:
+                    _clamp_cur(st, *st["cur"])
+                    fakemenu.cursor_set(k, *st["cur"])
+            st["r3d"] = st["area"] = st["region"] = None   # don't keep the viewport between ticks
             area.tag_redraw()
         for k in list(_state["views"]):
             if k not in seen:
@@ -391,6 +469,7 @@ def _restore_views():
                 area.tag_redraw()
     _state["outliner"].clear()
     fakemenu.hide()
+    fakemenu.cursor_hide()
 
 
 def set_running(on):
@@ -419,6 +498,7 @@ def _forget_on_load(*_):
     _state["saved"].clear()
     _state["outliner"].clear()
     fakemenu.hide()
+    fakemenu.cursor_hide()
 
 
 class WM_OT_thundertiel_autopilot(bpy.types.Operator):

@@ -3,6 +3,8 @@
 It is only a picture drawn over the 3D Viewport (POST_PIXEL), styled with the
 current theme: it can't be clicked and runs nothing. A drawn arrow cursor
 moves over the items and the item under it lights up, then the menu vanishes.
+The same drawn cursor is shown in one 3D Viewport the whole time Auto Pilot
+runs, moving with each drag, pan and zoom (positions come from autopilot.py).
 """
 
 import random, time
@@ -21,7 +23,8 @@ ITEMS = [
     ("Delete", "X", False),
 ]
 
-_menu = {"area": None, "x": 0, "y": 0, "t0": 0.0, "path": [], "end": 0.0}
+_menu = {"area": None, "x": 0, "y": 0, "t0": 0.0, "path": [], "end": 0.0, "cx": 0, "cy": 0}
+_cur = {"area": None, "x": 0, "y": 0}   # fake mouse cursor shown while Auto Pilot runs
 _handle = None
 
 
@@ -34,13 +37,27 @@ def show(area, x, y):
         path.append((t, cur))
         t += random.uniform(0.35, 0.9)
         cur = rows[max(0, min(len(rows) - 1, rows.index(cur) + random.choice((-3, -2, -1, 1, 1, 2, 3, 4))))]
-    _menu.update(area=area.as_pointer(), x=x, y=y, t0=time.perf_counter(), path=path, end=t + random.uniform(0.2, 0.5))
+    _menu.update(area=area.as_pointer(), x=x, y=y, cx=x, cy=y, t0=time.perf_counter(), path=path,
+                 end=t + random.uniform(0.2, 0.5))
     area.tag_redraw()
     return _menu["end"]
 
 
 def hide():
     _menu["area"] = None
+
+
+def menu_cursor():
+    """Where the menu's cursor ended up (region pixels)."""
+    return _menu["cx"], _menu["cy"]
+
+
+def cursor_set(area_ptr, x, y):
+    _cur.update(area=area_ptr, x=x, y=y)
+
+
+def cursor_hide():
+    _cur["area"] = None
 
 
 def active():
@@ -158,20 +175,35 @@ def _draw():
             tw = blf.dimensions(0, right)[0]
             blf.position(0, x0 + w - pad - 8 * s - tw, yy + 6 * s, 0)
             blf.draw(0, right)
+    _menu["cx"], _menu["cy"] = cx, cy
     _cursor(cx, cy, s)
     gpu.state.blend_set('NONE')
     a.tag_redraw()
 
 
+def _draw_all():
+    a = bpy.context.area
+    if a is None:
+        return
+    p = a.as_pointer()
+    if p == _menu["area"]:
+        _draw()
+    elif p == _cur["area"]:
+        gpu.state.blend_set('ALPHA')
+        _cursor(_cur["x"], _cur["y"], _scale())
+        gpu.state.blend_set('NONE')
+
+
 def register():
     global _handle
     if _handle is None:
-        _handle = bpy.types.SpaceView3D.draw_handler_add(_draw, (), 'WINDOW', 'POST_PIXEL')
+        _handle = bpy.types.SpaceView3D.draw_handler_add(_draw_all, (), 'WINDOW', 'POST_PIXEL')
 
 
 def unregister():
     global _handle
     hide()
+    cursor_hide()
     if _handle is not None:
         bpy.types.SpaceView3D.draw_handler_remove(_handle, 'WINDOW')
         _handle = None
