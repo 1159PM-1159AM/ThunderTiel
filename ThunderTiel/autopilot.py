@@ -4,7 +4,9 @@ It acts like a hand on the mouse: picks a model (or the whole scene), slides
 it to the middle (Shift + middle mouse), scrolls in one wheel click at a time,
 drags around it in every direction (middle mouse), nudges, scrolls out, with
 short pauses in between and the small wobble of a real hand. Now and then it
-jumps to a numpad view (Top / Front / Back / Right / Left).
+jumps to a numpad view (Top / Front / Back / Right / Left), scrolls the
+Outliner (Scene Collection) up and down with the wheel, or "right-clicks" the
+model: the menu is only a picture (fakemenu.py) and can't be clicked.
 
 Only the view (each viewport's own angle, zoom and centre) is changed. Objects
 are only read (their position and size); no object, mesh, material, scene or
@@ -18,7 +20,9 @@ from what the screen shows.
 
 import math, random, sys, time
 import bpy
+from bpy_extras import view3d_utils
 from mathutils import Euler, Quaternion, Vector
+from . import fakemenu
 
 TICK = 1 / 30               # seconds between view updates
 
@@ -32,7 +36,7 @@ AXIS_VIEWS = {
 }
 DETAIL_TYPES = {'MESH', 'CURVE', 'SURFACE', 'META', 'FONT', 'CURVES', 'POINTCLOUD', 'VOLUME', 'GPENCIL', 'GREASEPENCIL'}
 
-_state = {"on": False, "views": {}, "saved": {}}
+_state = {"on": False, "views": {}, "saved": {}, "outliner": {}}   # outliner: area ptr -> net wheel notches down
 
 if sys.platform == "win32":
     import ctypes
@@ -204,6 +208,67 @@ def _random_drag(st):
     return _orbit(st, dx, dy, random.uniform(0.35, 1.5) * (0.6 + a / 110))
 
 
+def _outliners(win):
+    for area in win.screen.areas:
+        if area.type == 'OUTLINER':
+            for region in area.regions:
+                if region.type == 'WINDOW':
+                    yield area, region
+
+
+def _wheel(win, area, region, down):
+    """One mouse-wheel notch in the Outliner: only scrolls the list, nothing is clicked or selected."""
+    try:
+        with bpy.context.temp_override(window=win, area=area, region=region):
+            (bpy.ops.view2d.scroll_down if down else bpy.ops.view2d.scroll_up)()
+        n = _state["outliner"]
+        n[area.as_pointer()] = n.get(area.as_pointer(), 0) + (1 if down else -1)
+        area.tag_redraw()
+    except Exception as e:
+        print("ThunderTiel Auto Pilot (outliner):", e)
+
+
+def _outliner_glance(st, win):
+    """Scroll the Scene Collection down a bit, look, scroll a bit more, then back up."""
+    areas = list(_outliners(win))
+    if not areas:
+        return
+    area, region = random.choice(areas)
+    key = area.as_pointer()
+    for _ in range(random.randint(1, 3)):
+        for _ in range(random.randint(1, 5)):
+            _wheel(win, area, region, True)
+            yield from _pause(st, 0.04, 0.15)
+        yield from _pause(st, 0.5, 1.8)
+        if random.random() < 0.3:
+            for _ in range(random.randint(1, 2)):
+                _wheel(win, area, region, False)
+                yield from _pause(st, 0.05, 0.15)
+            yield from _pause(st, 0.4, 1.2)
+    while _state["outliner"].get(key, 0) > 0:   # back to where the list was
+        _wheel(win, area, region, False)
+        yield from _pause(st, 0.04, 0.12)
+    yield from _pause(st, 0.3, 0.8)
+
+
+def _right_click(st, focus):
+    """Fake right-click on what we're looking at: a drawn menu that can't be clicked."""
+    area = st.get("area")
+    region = next((r for r in area.regions if r.type == 'WINDOW'), None) if area else None
+    if region is None:
+        return
+    p = view3d_utils.location_3d_to_region_2d(region, st["r3d"], focus)
+    if p is None or not (0 <= p.x < region.width and 0 <= p.y < region.height):
+        p = Vector((region.width * random.uniform(0.35, 0.65), region.height * random.uniform(0.35, 0.65)))
+    dur = fakemenu.show(area, p.x, p.y)
+    t = 0.0
+    while t < dur:
+        yield
+        t += st["dt"]
+    fakemenu.hide()
+    yield from _pause(st, 0.3, 1.0)
+
+
 def _inspect(st, win):
     """Endless inspection: pick something, go to it, zoom in, look around, zoom out, repeat."""
     while True:
@@ -240,6 +305,12 @@ def _inspect(st, win):
             elif r < 0.55:
                 yield from _zoom(st, random.choice((-3, -2, -1, 1, 2, 3)), focus)
                 yield from _pause(st, 0.2, 0.8)
+        # glance at the Scene Collection, or right-click the model (only one viewport does these)
+        if st.get("lead"):
+            if random.random() < 0.35:
+                yield from _outliner_glance(st, win)
+            if random.random() < 0.3:
+                yield from _right_click(st, focus)
         # scroll back out and turn a bit more
         yield from _zoom(st, -random.randint(3, 8))
         yield from _pause(st, 0.2, 0.9)
@@ -262,18 +333,22 @@ def _tick():
     now = time.perf_counter()
     try:
         seen = set()
-        for win, area, r3d in _views():
+        for n, (win, area, r3d) in enumerate(_views()):
             k = area.as_pointer()
             seen.add(k)
             st = _state["views"].setdefault(k, {"last": now})
             if k not in _state["saved"]:
                 _state["saved"][k] = (r3d.view_rotation.copy(), r3d.view_distance, r3d.view_location.copy())
             dt = min(now - st["last"], 0.5)   # don't jump after a long pause (e.g. a modal dialog)
-            st["last"], st["r3d"], st["dt"] = now, r3d, dt
+            st["last"], st["r3d"], st["area"], st["dt"], st["lead"] = now, r3d, area, dt, n == 0
             if "gen" not in st:
                 st["gen"] = _inspect(st, win)
-            next(st["gen"])
-            st["r3d"] = None   # don't keep the viewport between ticks
+            try:
+                next(st["gen"])
+            except Exception as e:
+                st.pop("gen", None)   # start a fresh sequence next tick
+                print("ThunderTiel Auto Pilot:", e)
+            st["r3d"] = st["area"] = None   # don't keep the viewport between ticks
             area.tag_redraw()
         for k in list(_state["views"]):
             if k not in seen:
@@ -301,9 +376,17 @@ def _restore_views():
             pass
     wm = bpy.context.window_manager
     for win in (wm.windows if wm else ()):
+        for area, region in _outliners(win):
+            while _state["outliner"].get(area.as_pointer(), 0) > 0:
+                before = _state["outliner"][area.as_pointer()]
+                _wheel(win, area, region, False)
+                if _state["outliner"].get(area.as_pointer(), 0) >= before:
+                    break
         for area in win.screen.areas:
             if area.type == 'VIEW_3D':
                 area.tag_redraw()
+    _state["outliner"].clear()
+    fakemenu.hide()
 
 
 def set_running(on):
@@ -313,6 +396,7 @@ def set_running(on):
     if on:
         _state["views"].clear()
         _state["saved"].clear()
+        _state["outliner"].clear()
         _keep_awake(True)
         if not bpy.app.timers.is_registered(_tick):
             bpy.app.timers.register(_tick, first_interval=TICK, persistent=True)
@@ -329,6 +413,8 @@ def _forget_on_load(*_):
     # A new file has new areas; the saved views belong to the old one.
     _state["views"].clear()
     _state["saved"].clear()
+    _state["outliner"].clear()
+    fakemenu.hide()
 
 
 class WM_OT_thundertiel_autopilot(bpy.types.Operator):
@@ -359,6 +445,7 @@ classes = (WM_OT_thundertiel_autopilot,)
 
 
 def register():
+    fakemenu.register()
     if _forget_on_load not in bpy.app.handlers.load_post:
         bpy.app.handlers.load_post.append(_forget_on_load)
 
@@ -367,3 +454,4 @@ def unregister():
     set_running(False)
     if _forget_on_load in bpy.app.handlers.load_post:
         bpy.app.handlers.load_post.remove(_forget_on_load)
+    fakemenu.unregister()
