@@ -433,7 +433,7 @@ class WM_OT_thundertiel_autopilot(bpy.types.Operator):
 
     def execute(self, context):
         set_running(not running())
-        preview.show(context, running(), label="ThunderTiel AutoPilot")   # bird logo flash
+        preview.show(context, running(), label="ThunderTiel\nAutoPilot")   # bird logo flash
         for win in context.window_manager.windows:
             for area in win.screen.areas:
                 if area.type == 'TOPBAR':
