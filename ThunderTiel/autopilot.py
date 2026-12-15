@@ -109,7 +109,6 @@ def _targets(win):
 
 
 EDIT_LOOK_CHANCE = 0.6          # pretend to Tab into Edit Mode on the model being looked at
-BOX_SELECT_CHANCE = 0.2        # drag a box-select rectangle between orbit drags (Object Mode)
 RIGHT_CLICK_CHANCE = 0.8        # fake right-click after looking around a model
 RIGHT_CLICK_LOOK_CHANCE = 0.2   # ...and between orbit drags
 ZOOM_STEP = 1.2
@@ -382,8 +381,8 @@ def _fake_edit(st, obj, focus):
                 fakeedit.select_random(everything=True)   # "A": select all
                 yield from _pause(st, 0.6, 1.4)
                 fakeedit.deselect()                       # "Alt+A"
-            elif r < 0.3:
-                yield from _box_select(st)   # drag a box over some vertices
+            elif r < 0.18:
+                yield from _box_select(st)   # drag a box over some vertices (Edit Mode only)
             elif r < 0.5:
                 yield from _glide(st, st["cur"][0] + random.uniform(-150, 150), st["cur"][1] + random.uniform(-100, 100), 0.2, 0.5)
                 fakeedit.select_random()   # "click" some vertices
@@ -442,8 +441,6 @@ def _inspect(st, win):
                 yield from _idle(st, 0.2, 0.8)
             if st.get("lead") and random.random() < RIGHT_CLICK_LOOK_CHANCE:
                 yield from _right_click(st, focus)
-            if st.get("lead") and random.random() < BOX_SELECT_CHANCE:
-                yield from _box_select(st, focus)
         # glance at the Scene Collection, or right-click the model (only one viewport does these)
         if st.get("lead"):
             if random.random() < 0.35:
