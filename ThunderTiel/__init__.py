@@ -1034,6 +1034,7 @@ def register():
     updater.register()
     preview.register()
     pin.register()
+    autopilot.register()
     youtube.register(pin_button=_draw_pin_button)
     hold.area_is_on = lambda a: a.as_pointer() not in _state["areas_off"]
     hold.zones = see_zones
