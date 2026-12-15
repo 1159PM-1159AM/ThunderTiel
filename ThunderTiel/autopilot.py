@@ -22,7 +22,7 @@ import math, random, sys, time
 import bpy
 from bpy_extras import view3d_utils
 from mathutils import Euler, Quaternion, Vector
-from . import fakemenu
+from . import fakemenu, preview
 
 TICK = 1 / 30               # seconds between view updates
 
@@ -433,6 +433,7 @@ class WM_OT_thundertiel_autopilot(bpy.types.Operator):
 
     def execute(self, context):
         set_running(not running())
+        preview.show(context, running(), label="ThunderTiel AutoPilot")   # bird logo flash
         for win in context.window_manager.windows:
             for area in win.screen.areas:
                 if area.type == 'TOPBAR':
