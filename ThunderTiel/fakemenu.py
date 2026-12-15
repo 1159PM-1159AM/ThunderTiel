@@ -25,6 +25,7 @@ ITEMS = [
 
 _menu = {"area": None, "x": 0, "y": 0, "t0": 0.0, "path": [], "end": 0.0, "cx": 0, "cy": 0}
 _cur = {"area": None, "x": 0, "y": 0}   # fake mouse cursor shown while Auto Pilot runs
+_box = {"area": None, "rect": (0, 0, 0, 0)}   # fake box-select rectangle being dragged
 _handle = None
 
 
@@ -60,6 +61,36 @@ def cursor_set(area_ptr, x, y):
 
 def cursor_hide():
     _cur["area"] = None
+
+
+def box_set(area_ptr, x0, y0, x1, y1):
+    _box.update(area=area_ptr, rect=(x0, y0, x1, y1))
+
+
+def box_hide():
+    _box["area"] = None
+
+
+def _draw_box(s):
+    """Dashed rectangle with a light fill, like Blender's box select."""
+    x0, y0, x1, y1 = _box["rect"]
+    x0, x1, y0, y1 = min(x0, x1), max(x0, x1), min(y0, y1), max(y0, y1)
+    _rect(x0, y0, x1, y1, (1, 1, 1, 0.08))
+    dash = 4 * s
+    segs = []
+    for (ax, ay), (bx, by) in (((x0, y0), (x1, y0)), ((x1, y0), (x1, y1)), ((x1, y1), (x0, y1)), ((x0, y1), (x0, y0))):
+        length = max(abs(bx - ax), abs(by - ay))
+        n = int(length // (2 * dash)) + 1
+        for i in range(n):
+            u0, u1 = (2 * i * dash) / max(length, 1), min((2 * i + 1) * dash / max(length, 1), 1.0)
+            if u0 >= 1.0:
+                break
+            segs += [(ax + (bx - ax) * u0, ay + (by - ay) * u0), (ax + (bx - ax) * u1, ay + (by - ay) * u1)]
+    if segs:
+        sh = gpu.shader.from_builtin('UNIFORM_COLOR')
+        b = batch_for_shader(sh, 'LINES', {"pos": segs})
+        sh.uniform_float("color", (1, 1, 1, 0.9))
+        b.draw(sh)
 
 
 def active():
@@ -190,9 +221,12 @@ def _draw_all():
     p = a.as_pointer()
     if p == _menu["area"]:
         _draw()
-    elif p == _cur["area"]:
+    elif p == _cur["area"] or p == _box["area"]:
         gpu.state.blend_set('ALPHA')
-        _cursor(_cur["x"], _cur["y"], _scale())
+        if p == _box["area"]:
+            _draw_box(_scale())
+        if p == _cur["area"]:
+            _cursor(_cur["x"], _cur["y"], _scale())
         gpu.state.blend_set('NONE')
 
 
@@ -206,6 +240,7 @@ def unregister():
     global _handle
     hide()
     cursor_hide()
+    box_hide()
     if _handle is not None:
         bpy.types.SpaceView3D.draw_handler_remove(_handle, 'WINDOW')
         _handle = None

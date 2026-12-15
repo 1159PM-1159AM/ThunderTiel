@@ -89,6 +89,36 @@ def select_random(everything=False):
                   batch_for_shader(sh, 'POINTS', {"pos": co[idx[:1]]}))   # active vertex
 
 
+def select_in_box(region, r3d, x0, y0, x1, y1):
+    """Select the vertices whose screen position falls inside the dragged box (front-facing guess)."""
+    co, ed, tris = _st["co"], _st["ed"], _st["tris"]
+    if co is None or not len(co):
+        return
+    m = np.array(r3d.perspective_matrix, np.float32)
+    h = np.c_[co, np.ones(len(co), np.float32)] @ m.T
+    w = h[:, 3]
+    ok = w > 1e-6
+    sx = (h[:, 0] / np.where(ok, w, 1) * 0.5 + 0.5) * region.width
+    sy = (h[:, 1] / np.where(ok, w, 1) * 0.5 + 0.5) * region.height
+    x0, x1, y0, y1 = min(x0, x1), max(x0, x1), min(y0, y1), max(y0, y1)
+    mask = ok & (sx >= x0) & (sx <= x1) & (sy >= y0) & (sy <= y1)
+    idx = np.nonzero(mask)[0]
+    if not len(idx):
+        _st["sel"] = None
+        return
+    sel_e = ed[mask[ed[:, 0]] & mask[ed[:, 1]]] if len(ed) else ed
+    sel_t = tris[mask[tris].all(axis=1)] if len(tris) else tris
+    sh = gpu.shader.from_builtin('UNIFORM_COLOR')
+    _st["sel"] = (batch_for_shader(sh, 'POINTS', {"pos": co[idx]}),
+                  batch_for_shader(sh, 'LINES', {"pos": co}, indices=sel_e) if len(sel_e) else None,
+                  batch_for_shader(sh, 'TRIS', {"pos": co}, indices=sel_t) if len(sel_t) else None,
+                  batch_for_shader(sh, 'POINTS', {"pos": co[idx[:1]]}))
+
+
+def active():
+    return _st["area"] is not None
+
+
 def deselect():
     _st["sel"] = None
 

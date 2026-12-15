@@ -109,6 +109,7 @@ def _targets(win):
 
 
 EDIT_LOOK_CHANCE = 0.6          # pretend to Tab into Edit Mode on the model being looked at
+BOX_SELECT_CHANCE = 0.2        # drag a box-select rectangle between orbit drags (Object Mode)
 RIGHT_CLICK_CHANCE = 0.8        # fake right-click after looking around a model
 RIGHT_CLICK_LOOK_CHANCE = 0.2   # ...and between orbit drags
 ZOOM_STEP = 1.2
@@ -338,6 +339,36 @@ def _right_click(st, focus):
     yield from _pause(st, 0.3, 1.0)
 
 
+def _box_select(st, focus=None):
+    """Drag a box-select rectangle with the fake cursor (draws only; in fake Edit Mode the
+    vertices inside light up)."""
+    if focus is not None:
+        yield from _glide_to(st, focus)
+    r = st["region"]
+    w, h = random.uniform(80, 320), random.uniform(60, 240)
+    sx, sy = random.choice((-1, 1)), random.choice((-1, 1))
+    x0, y0 = st["cur"]
+    x0 = min(max(x0 - sx * w * 0.5, EDGE), r.width - EDGE)   # start a bit to one side, drag across
+    y0 = min(max(y0 - sy * h * 0.5, EDGE), r.height - EDGE)
+    yield from _glide(st, x0, y0, 0.15, 0.4)
+    yield from _pause(st, 0.05, 0.2)
+    key = st["area"].as_pointer()
+    tx, ty = x0 + sx * w, y0 + sy * h
+    t, dur = 0.0, random.uniform(0.4, 1.0)
+    while t < dur:
+        t += st["dt"]
+        u = _bell(t / dur)
+        _clamp_cur(st, x0 + (tx - x0) * u, y0 + (ty - y0) * u)
+        fakemenu.box_set(key, x0, y0, *st["cur"])
+        yield
+    yield from _pause(st, 0.05, 0.25)
+    x1, y1 = st["cur"]
+    fakemenu.box_hide()   # mouse released
+    if fakeedit.active():
+        fakeedit.select_in_box(st["region"], st["r3d"], x0, y0, x1, y1)
+    yield from _pause(st, 0.2, 0.6)
+
+
 def _fake_edit(st, obj, focus):
     """Look like Edit Mode on obj for a while: wires and dots drawn over it, some 'selected'."""
     if not fakeedit.show(st["area"], obj):
@@ -351,6 +382,8 @@ def _fake_edit(st, obj, focus):
                 fakeedit.select_random(everything=True)   # "A": select all
                 yield from _pause(st, 0.6, 1.4)
                 fakeedit.deselect()                       # "Alt+A"
+            elif r < 0.3:
+                yield from _box_select(st)   # drag a box over some vertices
             elif r < 0.5:
                 yield from _glide(st, st["cur"][0] + random.uniform(-150, 150), st["cur"][1] + random.uniform(-100, 100), 0.2, 0.5)
                 fakeedit.select_random()   # "click" some vertices
@@ -409,6 +442,8 @@ def _inspect(st, win):
                 yield from _idle(st, 0.2, 0.8)
             if st.get("lead") and random.random() < RIGHT_CLICK_LOOK_CHANCE:
                 yield from _right_click(st, focus)
+            if st.get("lead") and random.random() < BOX_SELECT_CHANCE:
+                yield from _box_select(st, focus)
         # glance at the Scene Collection, or right-click the model (only one viewport does these)
         if st.get("lead"):
             if random.random() < 0.35:
@@ -504,6 +539,7 @@ def _restore_views():
     _state["outliner"].clear()
     fakemenu.hide()
     fakemenu.cursor_hide()
+    fakemenu.box_hide()
     fakeedit.hide()
 
 
@@ -534,6 +570,7 @@ def _forget_on_load(*_):
     _state["outliner"].clear()
     fakemenu.hide()
     fakemenu.cursor_hide()
+    fakemenu.box_hide()
     fakeedit.hide()
 
 
