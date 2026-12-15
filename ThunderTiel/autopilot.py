@@ -1,9 +1,10 @@
 """ThunderTiel Auto Pilot: moves every 3D Viewport like someone checking their work.
 
-It plays an endless random sequence of "shots": an overview of the whole
-scene, the Top / Front / Back / Right / Left views, zooming in on one object
-to look at its details, and slow orbits left and right. Each move eases in and
-out, then the view drifts slowly before the next one.
+It acts like a hand on the mouse: picks a model (or the whole scene), slides
+it to the middle (Shift + middle mouse), scrolls in one wheel click at a time,
+drags around it in every direction (middle mouse), nudges, scrolls out, with
+short pauses in between and the small wobble of a real hand. Now and then it
+jumps to a numpad view (Top / Front / Back / Right / Left).
 
 Only the view (each viewport's own angle, zoom and centre) is changed. Objects
 are only read (their position and size); no object, mesh, material, scene or
@@ -20,10 +21,6 @@ import bpy
 from mathutils import Euler, Quaternion, Vector
 
 TICK = 1 / 30               # seconds between view updates
-MOVE_TIME = (2.0, 4.0)      # seconds to ease into a new shot
-HOLD_TIME = (2.5, 6.0)      # seconds to look at it afterwards
-ORBIT_TIME = (6.0, 10.0)    # seconds for a slow orbit shot
-DRIFT_SPEED = 2.5           # degrees per second of slow turning while holding
 
 # Blender's own numpad views (view_rotation)
 AXIS_VIEWS = {
@@ -104,67 +101,159 @@ def _targets(win):
     return items, (lo + hi) / 2, max((hi - lo).length, 1.0)
 
 
-def _iso(pitch_deg=None, yaw_deg=None):
-    pitch = math.radians(pitch_deg if pitch_deg is not None else random.uniform(45, 75))
-    yaw = math.radians(yaw_deg if yaw_deg is not None else random.uniform(0, 360))
-    return Euler((pitch, 0.0, yaw)).to_quaternion()
+ZOOM_STEP = 1.2   # one mouse-wheel notch, like Blender's own scroll zoom
 
 
-def _next_shot(win, cur):
-    """Pick the next move. cur = (rotation, distance, location) now."""
-    items, centre, size = _targets(win)
-    kind = random.choices(("overview", "axis", "detail", "orbit"), weights=(2, 3, 4 if items else 0, 2))[0]
-    rot, dist, loc = cur
-    if kind == "overview":
-        return _iso(), size * random.uniform(1.0, 1.4), centre.copy(), random.uniform(*MOVE_TIME), 0.0
-    if kind == "axis":
-        view = random.choice(list(AXIS_VIEWS.values())).to_quaternion()
-        return view, size * random.uniform(0.8, 1.2), centre.copy(), random.uniform(*MOVE_TIME), 0.0
-    if kind == "detail":
-        c, s, lo, hi = random.choice(items)
-        # look at a random spot inside the object, close up
-        spot = Vector(random.uniform(a, b) for a, b in zip(lo, hi))
-        look = c.lerp(spot, random.uniform(0.2, 0.6))
-        return _iso(random.uniform(40, 80)), s * random.uniform(0.5, 1.2), look, random.uniform(*MOVE_TIME), 0.0
-    # orbit left or right around what we are looking at now
-    angle = math.radians(random.uniform(60, 150)) * random.choice((-1, 1))
-    return rot, dist, loc.copy(), random.uniform(*ORBIT_TIME), angle
+def _bell(u):
+    """How far along a hand movement is at time fraction u: slow start, fast middle, slow stop."""
+    return (1 - math.cos(math.pi * min(max(u, 0.0), 1.0))) / 2
 
 
-# ---------------------------------------------------------------- motion
-
-def _ease(t):
-    return t * t * (3 - 2 * t)   # smoothstep: slow start, slow stop
-
-
-def _start_shot(st, win, r3d, now):
-    cur = (r3d.view_rotation.copy(), r3d.view_distance, r3d.view_location.copy())
-    rot, dist, loc, move, orbit = _next_shot(win, cur)
-    st.update(src=cur, dst=(rot, dist, loc), orbit=orbit, t0=now, move=move,
-              hold=random.uniform(*HOLD_TIME), drift=random.choice((-1, 1)))
+def _tilt(rot):
+    """Degrees from looking straight down (0 = Top view, 90 = side view, 180 = from below)."""
+    d = rot @ Vector((0.0, 0.0, -1.0))
+    return math.degrees(math.acos(max(-1.0, min(1.0, -d.z))))
 
 
-def _step(st, win, area, r3d, now, dt):
-    if st.get("t0") is None:
-        _start_shot(st, win, r3d, now)
-    t = now - st["t0"]
-    (r0, d0, l0), (r1, d1, l1) = st["src"], st["dst"]
-    if t < st["move"]:
-        k = _ease(t / st["move"])
-        if st["orbit"]:
-            rot = Quaternion((0, 0, 1), st["orbit"] * k) @ r0
-        else:
-            rot = r0.slerp(r1, k)
-        r3d.view_rotation = rot
-        r3d.view_distance = math.exp(math.log(max(d0, 1e-4)) * (1 - k) + math.log(max(d1, 1e-4)) * k)
-        r3d.view_location = l0.lerp(l1, k)
-    elif t < st["move"] + st["hold"]:
-        # slow drift while "looking", so the picture never stops
-        yaw = Quaternion((0, 0, 1), math.radians(DRIFT_SPEED) * dt * st["drift"])
-        r3d.view_rotation = yaw @ r3d.view_rotation
+def _turn(r3d, yaw, pitch):
+    """Middle-mouse orbit (turntable): yaw around world Z, pitch around the view's own X."""
+    r3d.view_rotation = Quaternion((0, 0, 1), yaw) @ r3d.view_rotation @ Quaternion((1, 0, 0), pitch)
+
+
+# Each move below is a generator: it changes the view a little, then yields
+# until the next tick. st["r3d"] / st["dt"] are set before every step.
+
+def _pause(st, lo, hi):
+    t, dur = 0.0, random.uniform(lo, hi)
+    while t < dur:
+        yield
+        t += st["dt"]
+
+
+def _orbit(st, dx, dy, dur):
+    """Middle-mouse drag: dx/dy degrees, with the small wobble of a real hand."""
+    t, done, wob_done = 0.0, 0.0, 0.0
+    wob, freq, ph = random.uniform(2, 6), random.uniform(1.0, 2.5), random.uniform(0, 6.3)
+    perp = Vector((-dy, dx)).normalized() if (dx or dy) else Vector((0, 0))
+    while t < dur:
+        t += st["dt"]
+        f = _bell(t / dur)
+        w = wob * math.sin(2 * math.pi * freq * t + ph) * math.sin(math.pi * min(t / dur, 1))
+        step, wstep = f - done, w - wob_done
+        done, wob_done = f, w
+        _turn(st["r3d"], math.radians(dx * step + perp.x * wstep), math.radians(dy * step + perp.y * wstep))
+        yield
+
+
+def _pan(st, world_delta, dur):
+    """Shift + middle-mouse drag: slide the view by world_delta (only its part across the screen)."""
+    r3d = st["r3d"]
+    rot = r3d.view_rotation
+    right, up = rot @ Vector((1, 0, 0)), rot @ Vector((0, 1, 0))
+    move = right * world_delta.dot(right) + up * world_delta.dot(up)
+    t, done = 0.0, 0.0
+    while t < dur:
+        t += st["dt"]
+        f = _bell(t / dur)
+        st["r3d"].view_location = st["r3d"].view_location + move * (f - done)
+        done = f
+        yield
+
+
+def _zoom(st, notches, toward=None):
+    """Mouse-wheel zoom, one notch at a time; zooming in also drifts toward what we look at."""
+    for _ in range(abs(notches)):
+        r3d = st["r3d"]
+        d0 = r3d.view_distance
+        d1 = d0 / ZOOM_STEP if notches > 0 else d0 * ZOOM_STEP
+        l0 = r3d.view_location.copy()
+        l1 = l0.lerp(toward, 0.35 * (1 - 1 / ZOOM_STEP)) if (toward is not None and notches > 0) else l0
+        t, dur = 0.0, random.uniform(0.07, 0.12)
+        while t < dur:
+            t += st["dt"]
+            k = _bell(t / dur)
+            st["r3d"].view_distance = d0 + (d1 - d0) * k
+            st["r3d"].view_location = l0.lerp(l1, k)
+            yield
+        yield from _pause(st, 0.03, 0.16)   # gap between wheel clicks
+
+
+def _snap(st, view):
+    """Numpad view change (Blender animates it quickly)."""
+    r0, t, dur = st["r3d"].view_rotation.copy(), 0.0, 0.25
+    while t < dur:
+        t += st["dt"]
+        st["r3d"].view_rotation = r0.slerp(view, _bell(t / dur))
+        yield
+
+
+def _random_drag(st):
+    """One orbit drag in any direction, keeping the view from flipping upside down."""
+    kind = random.random()
+    a = random.uniform(20, 110)
+    if kind < 0.45:
+        dx, dy = a * random.choice((-1, 1)), random.uniform(-6, 6)
+    elif kind < 0.7:
+        dx, dy = random.uniform(-8, 8), a * 0.6 * random.choice((-1, 1))
     else:
-        _start_shot(st, win, r3d, now)
-    area.tag_redraw()
+        ang = random.uniform(0, 2 * math.pi)
+        dx, dy = a * math.cos(ang), a * 0.7 * math.sin(ang)
+    tilt = _tilt(st["r3d"].view_rotation)
+    if tilt + dy > 150 or tilt + dy < 5:
+        dy = -dy   # turn back instead of rolling over the top or far underneath
+    return _orbit(st, dx, dy, random.uniform(0.35, 1.5) * (0.6 + a / 110))
+
+
+def _inspect(st, win):
+    """Endless inspection: pick something, go to it, zoom in, look around, zoom out, repeat."""
+    while True:
+        items, centre, size = _targets(win)
+        r3d = st["r3d"]
+        if items and random.random() < 0.75:
+            c, s, lo, hi = random.choice(items)
+            spot = Vector(random.uniform(a, b) for a, b in zip(lo, hi))
+            focus, want = c.lerp(spot, random.uniform(0.2, 0.7)), s * random.uniform(0.5, 1.4)
+        else:
+            focus, want = centre, size * random.uniform(0.9, 1.3)
+        yield from _pause(st, 0.3, 1.2)
+        if random.random() < 0.25:
+            yield from _snap(st, random.choice(list(AXIS_VIEWS.values())).to_quaternion())
+            yield from _pause(st, 0.4, 1.2)
+        # slide the thing to the middle of the screen (a hand is never exact)
+        miss = Vector(random.gauss(0, 0.05) for _ in range(3)) * st["r3d"].view_distance
+        yield from _pan(st, focus + miss - st["r3d"].view_location, random.uniform(0.5, 1.1))
+        yield from _pause(st, 0.15, 0.6)
+        # scroll in, in one to three bursts
+        notches = max(-14, min(14, round(math.log(max(st["r3d"].view_distance, 1e-4) / max(want, 1e-4)) / math.log(ZOOM_STEP))))
+        for part in _split(notches, random.randint(1, 3)):
+            yield from _zoom(st, part, focus)
+            yield from _pause(st, 0.2, 0.8)
+        # look around the detail
+        for _ in range(random.randint(2, 5)):
+            yield from _random_drag(st)
+            yield from _pause(st, 0.2, 1.3)
+            r = random.random()
+            if r < 0.3:
+                nudge = (st["r3d"].view_rotation @ Vector((random.uniform(-1, 1), random.uniform(-1, 1), 0))) * st["r3d"].view_distance * 0.15
+                yield from _pan(st, nudge, random.uniform(0.3, 0.8))
+                yield from _pause(st, 0.2, 0.8)
+            elif r < 0.55:
+                yield from _zoom(st, random.choice((-3, -2, -1, 1, 2, 3)), focus)
+                yield from _pause(st, 0.2, 0.8)
+        # scroll back out and turn a bit more
+        yield from _zoom(st, -random.randint(3, 8))
+        yield from _pause(st, 0.2, 0.9)
+        for _ in range(random.randint(1, 3)):
+            yield from _random_drag(st)
+            yield from _pause(st, 0.2, 1.0)
+
+
+def _split(n, parts):
+    """Split n wheel notches into a few bursts of the same sign."""
+    sign, n = (1 if n >= 0 else -1), abs(n)
+    cuts = sorted(random.randint(0, n) for _ in range(parts - 1))
+    sizes = [b - a for a, b in zip([0] + cuts, cuts + [n])]
+    return [sign * x for x in sizes if x]
 
 
 def _tick():
@@ -180,8 +269,12 @@ def _tick():
             if k not in _state["saved"]:
                 _state["saved"][k] = (r3d.view_rotation.copy(), r3d.view_distance, r3d.view_location.copy())
             dt = min(now - st["last"], 0.5)   # don't jump after a long pause (e.g. a modal dialog)
-            st["last"] = now
-            _step(st, win, area, r3d, now, dt)
+            st["last"], st["r3d"], st["dt"] = now, r3d, dt
+            if "gen" not in st:
+                st["gen"] = _inspect(st, win)
+            next(st["gen"])
+            st["r3d"] = None   # don't keep the viewport between ticks
+            area.tag_redraw()
         for k in list(_state["views"]):
             if k not in seen:
                 del _state["views"][k]   # area closed or no longer free; start fresh if it comes back
