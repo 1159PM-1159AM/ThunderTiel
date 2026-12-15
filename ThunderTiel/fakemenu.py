@@ -28,7 +28,7 @@ _cur = {"area": None, "x": 0, "y": 0}   # fake mouse cursor shown while Auto Pil
 _handle = None
 
 
-def show(area, x, y):
+def show(area, x, y, speed=1.0):
     """Open the fake menu at region pixel (x, y) of area; returns how long it stays (seconds)."""
     rows = [i for i, it in enumerate(ITEMS) if it]
     t, path = random.uniform(0.3, 0.6), [(0.0, None)]   # (time, item index the cursor heads to)
@@ -37,8 +37,10 @@ def show(area, x, y):
         path.append((t, cur))
         t += random.uniform(0.35, 0.9)
         cur = rows[max(0, min(len(rows) - 1, rows.index(cur) + random.choice((-3, -2, -1, 1, 1, 2, 3, 4))))]
+    k = 1.0 / max(speed, 0.1)   # faster tempo: the cursor hops between items sooner
+    path = [(pt * k, idx) for pt, idx in path]
     _menu.update(area=area.as_pointer(), x=x, y=y, cx=x, cy=y, t0=time.perf_counter(), path=path,
-                 end=t + random.uniform(0.2, 0.5))
+                 end=(t + random.uniform(0.2, 0.5)) * k, glide=0.25 * k)
     area.tag_redraw()
     return _menu["end"]
 
@@ -141,7 +143,7 @@ def _draw():
             continue
         px, py = (cx, cy)
         tx, ty = x0 + w * (0.25 + 0.1 * (k % 3)), rows[idx] + row_h * 0.45
-        u = min((t - pt) / 0.25, 1.0)
+        u = min((t - pt) / _menu.get("glide", 0.25), 1.0)
         u = u * u * (3 - 2 * u)
         cx, cy = px + (tx - px) * u, py + (ty - py) * u
     for i, ry in rows.items():

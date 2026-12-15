@@ -25,6 +25,7 @@ from mathutils import Euler, Quaternion, Vector
 from . import fakemenu, preview
 
 TICK = 1 / 30               # seconds between view updates
+TEMPOS = ((1.0, 1), (1.8, 1), (2.4, 0.5))   # (speed, weight): calm, brisk, very brisk; picked for each model looked at
 
 # Blender's own numpad views (view_rotation)
 AXIS_VIEWS = {
@@ -325,11 +326,9 @@ def _right_click(st, focus):
     yield from _glide_to(st, focus)   # move onto the model, then "right-click"
     yield from _pause(st, 0.1, 0.3)
     st["cur_hidden"] = True           # the menu draws its own cursor
-    dur = fakemenu.show(area, *st["cur"])
-    t = 0.0
-    while t < dur:
+    fakemenu.show(area, *st["cur"], speed=st.get("speed", 1.0))
+    while fakemenu.active():
         yield
-        t += st["dt"]
     fakemenu.hide()
     _clamp_cur(st, *fakemenu.menu_cursor())
     st["cur_hidden"] = False
@@ -339,6 +338,8 @@ def _right_click(st, focus):
 def _inspect(st, win):
     """Endless inspection: pick something, go to it, zoom in, look around, zoom out, repeat."""
     while True:
+        # mix brisk and calm stretches, like a person who speeds up and slows down
+        st["speed"] = random.choices([t for t, _ in TEMPOS], weights=[w for _, w in TEMPOS])[0]
         items, centre, size = _targets(win)
         r3d = st["r3d"]
         if items and random.random() < 0.75:
@@ -414,7 +415,8 @@ def _tick():
             region = next((r for r in area.regions if r.type == 'WINDOW'), None)
             if region is None:
                 continue
-            st["last"], st["r3d"], st["area"], st["dt"], st["lead"], st["region"] = now, r3d, area, dt, n == 0, region
+            st["last"], st["r3d"], st["area"], st["lead"], st["region"] = now, r3d, area, n == 0, region
+            st["dt"] = dt * st.get("speed", 1.0)   # tempo: every drag, zoom, glide and pause runs this much faster
             if "cur" not in st:
                 st["cur"] = [region.width * 0.55, region.height * 0.45]
             if "gen" not in st:
