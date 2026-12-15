@@ -9,7 +9,7 @@ bl_info = {
 }
 
 import bpy, sys, os, json, gpu
-from . import updater, preview, youtube, snip, pin, hold
+from . import updater, preview, youtube, snip, pin, hold, autopilot
 import numpy as np  # bundled with Blender
 from gpu_extras.batch import batch_for_shader
 
@@ -888,7 +888,7 @@ EDGE = 0.6           # space between the frame and the first/last icon
 
 def draw_topbar(header, context):
     """ThunderTiel controls in a frame at the right end of the top bar:
-    bird toggle, then (when expanded) opacity, model, lock and update buttons,
+    bird toggle, then (when expanded) opacity, model, lock, Auto Pilot and update buttons,
     then the expand arrow."""
     if context.region.alignment != 'RIGHT':
         return
@@ -916,6 +916,7 @@ def draw_topbar(header, context):
         slot(enabled=on).operator(THUNDERTIEL_OT_toggle_keep_models.bl_idname, text="", emboss=False,
                                   icon='MESH_CUBE' if p.keep_models else 'CUBE', depress=p.keep_models)
         slot().prop(p, "slider_locked", text="", emboss=False, icon='LOCKED' if p.slider_locked else 'UNLOCKED')
+        autopilot.draw_button(slot())   # Auto Pilot: works with see-through on or off
         updater.draw_button(slot(), _icons)
 
     arrow = slot()
@@ -985,6 +986,8 @@ def add_shortcuts():
     km = kc.keymaps.new(name="Window", space_type='EMPTY')
     item = km.keymap_items.new(THUNDERTIEL_OT_toggle.bl_idname, 'H', 'PRESS', shift=True, ctrl=True, alt=True)
     _shortcuts.append((km, item))
+    item = km.keymap_items.new(autopilot.WM_OT_thundertiel_autopilot.bl_idname, 'P', 'PRESS', shift=True, ctrl=True, alt=True)
+    _shortcuts.append((km, item))
 
 def remove_shortcuts():
     while _shortcuts:
@@ -997,7 +1000,7 @@ _register_classes, _unregister_classes = bpy.utils.register_classes_factory((
     THUNDERTIEL_OT_toggle_keep_models,
     THUNDERTIEL_OT_toggle_area,
     ThunderTielPreferences,
-) + hold.classes)
+) + hold.classes + autopilot.classes)
 _icons = None
 
 def load_icons():
@@ -1031,6 +1034,7 @@ def register():
     updater.register()
     preview.register()
     pin.register()
+    autopilot.register()
     youtube.register(pin_button=_draw_pin_button)
     hold.area_is_on = lambda a: a.as_pointer() not in _state["areas_off"]
     hold.zones = see_zones
@@ -1068,6 +1072,7 @@ def unregister():
     preview.unregister()
     youtube.unregister()
     pin.unregister()
+    autopilot.unregister()
     del bpy.types.WindowManager.thundertiel_props
     _unregister_classes()
     remove_shortcuts()

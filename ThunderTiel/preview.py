@@ -13,6 +13,7 @@ from gpu_extras.batch import batch_for_shader
 WIDTH = 98           # logo width in pixels at 100% UI scale
 MARGIN = 10          # gap between the logo/label and the viewport's bottom-right corner
 TEXT_SIZE = 10       # "ThunderTiel : On/Off" label under the logo, px at 100% UI scale
+LINE_STEP = 1.3     # line spacing for two-line labels, in TEXT_SIZE units
 TEXT_GAP = 4         # space between the logo and the label
 TEXT_CENTER = 0.545  # label centred under the eye (fraction of the logo width), not under the crest
 HOLD = 1.0           # seconds fully visible
@@ -77,21 +78,25 @@ def _draw():
         "texCoord": ((0, 0), (1, 0), (1, 1), (0, 1))}).draw(sh)
     gpu.state.blend_set('NONE')
     # Status label centred under the logo, with a shadow so it reads on any background.
+    # A label with "\n" is drawn on several lines, each centred under the eye.
     text = "%s : %s" % (_shown["label"], "On" if _shown["on"] else "Off")
     f = 0
     blf.size(f, TEXT_SIZE * s)
-    tw = blf.dimensions(f, text)[0]
-    blf.position(f, x + w * TEXT_CENTER - tw / 2, y - TEXT_GAP * s - TEXT_SIZE * s * 0.8, 0)
     v = 1.0 if _shown["on"] else 0.75
     blf.color(f, v, v, v, alpha)
     blf.enable(f, blf.SHADOW)
     blf.shadow(f, 3, 0.0, 0.0, 0.0, 0.9 * alpha)
     blf.shadow_offset(f, 1, -1)
-    blf.draw(f, text)
+    for i, line in enumerate(text.split("\n")):
+        tw = blf.dimensions(f, line)[0]
+        tx = x + w * TEXT_CENTER - tw / 2
+        tx = max(MARGIN * s, min(tx, r.width - MARGIN * s - tw))   # keep inside the editor
+        blf.position(f, tx, y - TEXT_GAP * s - TEXT_SIZE * s * (0.8 + LINE_STEP * i), 0)
+        blf.draw(f, line)
     blf.disable(f, blf.SHADOW)
 
 
-def _place(screen, area, logo_w, logo_h):
+def _place(screen, area, logo_w, logo_h, lines=1):
     """Bottom-right corner of the given editor (bird in an editor header), else
     of the biggest 3D Viewport on screen (top-bar bird, shortcut). Returns (area, rect)."""
     s = bpy.context.preferences.system.ui_scale
@@ -110,7 +115,7 @@ def _place(screen, area, logo_w, logo_h):
     w = WIDTH * s
     h = w * logo_h / logo_w
     m = MARGIN * s
-    label = (TEXT_SIZE + TEXT_GAP) * s
+    label = (TEXT_SIZE * (1 + LINE_STEP * (lines - 1)) + TEXT_GAP) * s
     k = min(1.0, (right - win.x - 2 * m) / w, (win.height - 2 * m - label) / h)
     if k <= 0.25:
         return None, None
@@ -162,7 +167,7 @@ def show(context, on, area=None, label="ThunderTiel"):
         if not logo or screen is None:
             return
         _hide()
-        target, rect = _place(screen, area, logo[0], logo[1])
+        target, rect = _place(screen, area, logo[0], logo[1], label.count("\n") + 1)
         if target is None:
             return
         space_cls = type(target.spaces.active)
